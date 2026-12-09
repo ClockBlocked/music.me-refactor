@@ -1,6 +1,27 @@
+/**
+ * builder.js — UI composition and event wiring
+ * ---------------------------------------------------------------------------
+ * Owns the rendered application shell and the delegated DOM behaviour:
+ *
+ *   UIManager      Page rendering, cards, settings and favourites tabs
+ *   AppListeners   One-time global keyboard and navigation bindings
+ *   ContentEvents  Delegated handlers for generated markup
+ *   OfflineCache   Service-worker cache status and row badges
+ *   Search         Search overlay, scoring and result rendering
+ *   ContextMenu    Right-click actions for songs, albums, artists, playlists
+ *
+ * Depends on map.js (Events, ElementIds, StateClasses, Icons, DOM), the core
+ * utilities, and the window singletons created in boot.js
+ * (window.uiManager, window.favoritesPlaylists, window.popups, ...).
+ */
+
 // ////////////////////////////////////////////////////////////////////////
-// Page Rendering
+// UIManager
 // ////////////////////////////////////////////////////////////////////////
+/**
+ * Coordinates rendering for every route and exposes the navigation and
+ * player actions used by generated markup as `window.uiManager`.
+ */
 class UIManager {
   constructor(state, audioPlayer, favorites) {
     this.state = state;
@@ -37,13 +58,17 @@ class UIManager {
 
     this.init();
 
-    window.NProgress?.configure({
+    NProgress?.configure({
       showSpinner: true,
       speed: 300,
       trickleSpeed: 600,
     });
   }
 
+  // -----------------------------------------------------------------------
+  // Lifecycle
+  // -----------------------------------------------------------------------
+  /** Bind instance methods and install the one-time global listeners. */
   init() {
     this.render = this.render.bind(this);
     this.navigate = this.navigate.bind(this);
@@ -54,16 +79,19 @@ class UIManager {
     window.addEventListener("popstate", this.handlePopState);
   }
 
+  /** Navigate to a page, starting the progress bar unless suppressed. */
   navigate(page, artistId = null, albumId = null) {
-    if (!this.skipProgress && window.NProgress) NProgress.start();
+    if (!this.skipProgress) NProgress.start();
     this.skipProgress = false;
     return this.navigator.go(page, { artistId, albumId });
   }
 
+  /** Re-render after the browser's back/forward buttons change the URL. */
   handlePopState() {
     this.navigator.onPopState();
   }
 
+  /** Open the editor for an existing playlist. */
   editPlaylist(playlistId) {
     const playlist = this.state.playlists.find((p) => String(p.id) === String(playlistId));
     this.state.editingPlaylistId = playlistId;
@@ -71,14 +99,19 @@ class UIManager {
     return this.navigator.goEditPlaylist(playlistId);
   }
 
+  /** Open the editor for a brand-new playlist. */
   createPlaylist() {
     this.createPlaylistPage.reset();
     this.state.selectedPlaylistName = null;
     return this.navigator.goCreatePlaylist?.() ?? this.navigator.go("createPlaylist");
   }
 
+  // -----------------------------------------------------------------------
+  // Page rendering
+  // -----------------------------------------------------------------------
+  /** Render the current route into #main-content with a short transition. */
   render() {
-    this.main = document.getElementById("main-content");
+    this.main = DOM.id(ElementIds.MAIN_CONTENT);
     this.scrollToTop();
 
     if (this.isTransitioning) {
@@ -94,7 +127,7 @@ class UIManager {
     this.transitionStart = Date.now();
 
     window.dispatchEvent(
-      new CustomEvent("mybeats:page-change", {
+      new CustomEvent(Events.PAGE_CHANGED, {
         detail: { page: this.state.currentPage },
       })
     );
@@ -103,6 +136,7 @@ class UIManager {
     this.player.renderMiniPlayer();
   }
 
+  /** Render the current page inside the transitioned container. */
   routes() {
     const pageMap = {
       home: () => this.homePage.render(),
@@ -141,21 +175,26 @@ class UIManager {
 
         this.contentEvents.attachContentEvents();
         Spinner.pruneDetached();
-        if (window.NProgress && NProgress.status !== null) NProgress.done();
+        if (NProgress.status !== null) NProgress.done();
         this.autoPlayDeepLink();
       } catch (err) {
         console.error("[UIManager] Page render error:", err);
         main.classList.remove("page-leave", "page-enter", "page-enter-active");
         this.isTransitioning = false;
-        if (window.NProgress && NProgress.status !== null) NProgress.done();
+        if (NProgress.status !== null) NProgress.done();
       }
     }, OUT_MS);
   }
 
+  // -----------------------------------------------------------------------
+  // Markup builders
+  // -----------------------------------------------------------------------
+  /** Horizontal section wrapper used by the home and library pages. */
   scrollSection(title, cards) {
     return `<section data-area="scroll" class="section container"><h2 class="section-header">${title}</h2><div class="scroll-row">${cards.join("")}</div></section>`;
   }
 
+  /** Album tile with play, shuffle, favourite and playlist actions. */
   albumCard(artistId, artistName, albumId, albumName, coverUrl, index = 0) {
     const album = this.state.getAlbumById(albumId);
     const isFav = albumId && this.favorites.isAlbum(albumId);
@@ -169,7 +208,7 @@ class UIManager {
     <ul class="sci">
       <li style="--i:1"><a href="#" data-hover-action="play-album" data-artist-id="${artistId}" data-album-id="${albumId}" title="Play"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><path opacity=".4" fill="currentColor" d="M48 256a208 208 0 1 0 416 0 208 208 0 1 0 -416 0zm128-88c0-8.7 4.7-16.7 12.3-20.9s16.8-4.1 24.3 .5l144 88c7.1 4.4 11.5 12.1 11.5 20.5s-4.4 16.1-11.5 20.5l-144 88c-7.4 4.5-16.7 4.7-24.3 .5S176 352.7 176 344l0-176z"/><path fill="currentColor" d="M256 48a208 208 0 1 1 0 416 208 208 0 1 1 0-416zm0 464a256 256 0 1 0 0-512 256 256 0 1 0 0 512zM212.5 147.5c-7.4-4.5-16.7-4.7-24.3-.5S176 159.3 176 168l0 176c0 8.7 4.7 16.7 12.3 20.9s16.8 4.1 24.3-.5l144-88c7.1-4.4 11.5-12.1 11.5-20.5s-4.4-16.1-11.5-20.5l-144-88zM298 256l-74 45.2 0-90.4 74 45.2z"/></svg></a></li>
       <li style="--i:2"><a href="#" data-hover-action="shuffle-album" data-artist-id="${artistId}" data-album-id="${albumId}" title="Shuffle"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><path fill="currentColor" d="M425 31l80 80c9.4 9.4 9.4 24.6 0 33.9l-80 80c-9.4 9.4-24.6 9.4-33.9 0s-9.4-24.6 0-33.9l39-39-74.1 0c-15.1 0-29.3 7.1-38.4 19.2l-33.6 44.8-30-40 25.2-33.6C297.3 118.2 325.8 104 356 104l74.1 0-39-39c-9.4-9.4-9.4-24.6 0-33.9s24.6-9.4 33.9 0zM194 336l-25.2 33.6C150.7 393.8 122.2 408 92 408l-68 0c-13.3 0-24-10.7-24-24s10.7-24 24-24l68 0c15.1 0 29.3-7.1 38.4-19.2L164 296 194 336zm197-49c9.4-9.4 24.6-9.4 33.9 0l80 80c9.4 9.4 9.4 24.6 0 33.9l-80 80c-9.4 9.4-24.6 9.4-33.9 0s-9.4-24.6 0-33.9l39-39-74.1 0c-30.2 0-58.7-14.2-76.8-38.4L130.4 171.2C121.3 159.1 107.1 152 92 152l-68 0c-13.3 0-24-10.7-24-24s10.7-24 24-24l68 0c30.2 0 58.7 14.2 76.8 38.4L317.6 340.8c9.1 12.1 23.3 19.2 38.4 19.2l74.1 0-39-39c-9.4-9.4-9.4-24.6 0-33.9z"/></svg></a></li>
-      <li style="--i:3"><a href="#" class="${isFav ? "favorited" : ""}" data-hover-action="favorite-album" data-album-id="${albumId}" title="Favorite"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><path opacity=".4" fill="currentColor" d="M48 256a208 208 0 1 0 416 0 208 208 0 1 0 -416 0zm96-21.3c0-32.4 26.3-58.7 58.7-58.7 18.5 0 35.9 8.7 46.9 23.5l6.4 8.5 6.4-8.5c11.1-14.8 28.5-23.5 46.9-23.5 32.4 0 58.7 26.3 58.7 58.7l0 5.3c0 49.1-65.8 98.1-96.5 118.3-9.5 6.2-21.5 6.2-30.9 0-30.7-20.2-96.5-69.3-96.5-118.3l0-5.3z"/><path fill="currentColor" d="M256 48a208 208 0 1 1 0 416 208 208 0 1 1 0-416zm0 464a256 256 0 1 0 0-512 256 256 0 1 0 0 512zm-6.4-312.5c-11.1-14.8-28.5-23.5-46.9-23.5-32.4 0-58.7 26.3-58.7 58.7l0 5.3c0 49.1 65.8 98.1 96.5 118.3 9.5 6.2 21.5 6.2 30.9 0 30.7-20.2 96.5-69.3 96.5-118.3l0-5.3c0-32.4-26.3-58.7-58.7-58.7-18.5 0-35.9 8.7-46.9 23.5l-6.4 8.5-6.4-8.5z"/></svg></a></li>
+      <li style="--i:3"><a href="#" class="${isFav ? StateClasses.FAVORITED : ""}" data-hover-action="favorite-album" data-album-id="${albumId}" title="Favorite"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><path opacity=".4" fill="currentColor" d="M48 256a208 208 0 1 0 416 0 208 208 0 1 0 -416 0zm96-21.3c0-32.4 26.3-58.7 58.7-58.7 18.5 0 35.9 8.7 46.9 23.5l6.4 8.5 6.4-8.5c11.1-14.8 28.5-23.5 46.9-23.5 32.4 0 58.7 26.3 58.7 58.7l0 5.3c0 49.1-65.8 98.1-96.5 118.3-9.5 6.2-21.5 6.2-30.9 0-30.7-20.2-96.5-69.3-96.5-118.3l0-5.3z"/><path fill="currentColor" d="M256 48a208 208 0 1 1 0 416 208 208 0 1 1 0-416zm0 464a256 256 0 1 0 0-512 256 256 0 1 0 0 512zm-6.4-312.5c-11.1-14.8-28.5-23.5-46.9-23.5-32.4 0-58.7 26.3-58.7 58.7l0 5.3c0 49.1 65.8 98.1 96.5 118.3 9.5 6.2 21.5 6.2 30.9 0 30.7-20.2 96.5-69.3 96.5-118.3l0-5.3c0-32.4-26.3-58.7-58.7-58.7-18.5 0-35.9 8.7-46.9 23.5l-6.4 8.5-6.4-8.5z"/></svg></a></li>
       <li style="--i:4"><a href="#" data-hover-action="album-playlist" data-artist-id="${artistId}" data-album-id="${albumId}" title="Add to playlist"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><path opacity=".4" fill="currentColor" d="M64 240l261.8 0c-14.7 9.8-28 21.5-39.4 34.9-9.7-1.9-19.9-2.9-30.4-2.9-63.1 0-114.3 35.8-114.3 80 0 41 44.1 74.8 100.8 79.5 1.8 11.2 4.7 22.1 8.4 32.5L96 464 64 240z"/><path fill="currentColor" d="M152 0c-13.3 0-24 10.7-24 24s10.7 24 24 24l208 0c13.3 0 24-10.7 24-24S373.3 0 360 0L152 0zM104 96c-13.3 0-24 10.7-24 24s10.7 24 24 24l304 0c13.3 0 24-10.7 24-24s-10.7-24-24-24L104 96zM484.3 208.6C475.1 198 461.9 192 448 192L64 192c-13.9 0-27.1 6-36.3 16.6S14.5 233 16.5 246.8l32 224C51.9 494.4 72.1 512 96 512l180 0c-10.5-14.6-19-30.7-25.1-48L96 464 64 240 325.8 240c30.4-20.2 66.9-32 106.2-32 20.3 0 39.8 3.1 58.1 8.9-1.6-3-3.6-5.8-5.8-8.4zM256 272c-63.1 0-114.3 35.8-114.3 80 0 41 44.1 74.8 100.8 79.5-1.7-10.2-2.6-20.7-2.6-31.5 0-9.5 .7-18.8 2-27.8-10.7-3.6-18-11.3-18-20.2 0-11.7 12.9-21.4 29.3-22.3 7.9-20.2 19.2-38.7 33.1-54.8-9.7-1.9-19.9-2.9-30.4-2.9zM432 544a144 144 0 1 0 0-288 144 144 0 1 0 0 288zm16-208l0 48 48 0c8.8 0 16 7.2 16 16s-7.2 16-16 16l-48 0 0 48c0 8.8-7.2 16-16 16s-16-7.2-16-16l0-48-48 0c-8.8 0-16-7.2-16-16s7.2-16 16-16l48 0 0-48c0-8.8 7.2-16 16-16s16 7.2 16 16l48 0 0-48c0-8.8 7.2-16 16-16s16 7.2 16 16z"/></svg></a></li>
     </ul>
   </div>
@@ -177,6 +216,7 @@ class UIManager {
     `;
   }
 
+  /** Artist tile with view, play and favourite actions. */
   artistCard(artist, index = 0) {
     const isFav = this.favorites.isArtist(artist.id);
     const albumCount = (artist.albums && artist.albums.length) || artist.albumCount || 0;
@@ -190,13 +230,14 @@ class UIManager {
     <ul class="sci">
       <li style="--i:1"><a href="#" data-hover-action="view-artist" data-artist-id="${artist.id}" title="View">${Icons.general.eye(16)}</a></li>
       <li style="--i:2"><a href="#" data-hover-action="play-artist" data-artist-id="${artist.id}" title="Play top">${Icons.player.play(16)}</a></li>
-      <li style="--i:3"><a href="#" class="${isFav ? "favorited" : ""}" data-hover-action="favorite-artist" data-artist-id="${artist.id}" title="Favorite">${Icons.general.heart(16, isFav)}</a></li>
+      <li style="--i:3"><a href="#" class="${isFav ? StateClasses.FAVORITED : ""}" data-hover-action="favorite-artist" data-artist-id="${artist.id}" title="Favorite">${Icons.general.heart(16, isFav)}</a></li>
     </ul>
   </div>
 </div>
     `;
   }
 
+  /** Compact song card used by the recent-tracks row. */
   recentCard(song, index = 0) {
     return `
       <div data-card="album" class="card animate-fadeInUp" style="--w: 140px; --d: ${index * 50}ms">
@@ -209,6 +250,7 @@ class UIManager {
     `;
   }
 
+  /** Song row with album link, download action and favourite control. */
   songRow(song, index, showDuration = true) {
     const artistId = song.artistId;
     const albumId = song.albumId;
@@ -225,11 +267,12 @@ class UIManager {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         </button>
         ${showDuration ? `<span class="time">${song.duration}</span>` : ""}
-        <button class="heart ${this.favorites.isSong(song.id) ? "favorited" : ""}" data-fav-song="${song.id}">${this.likeStatus("song", this.favorites.isSong(song.id), false, null)}</button>
+        <button class="heart ${this.favorites.isSong(song.id) ? StateClasses.FAVORITED : ""}" data-fav-song="${song.id}">${this.likeStatus("song", this.favorites.isSong(song.id), false, null)}</button>
       </div>
     `;
   }
 
+  /** Artist name with a hover popover that navigates to the artist page. */
   artistNameTooltip(artistId, displayText = null) {
     const artist = this.state.getArtistById(artistId);
     if (!artist) return displayText || "Unknown";
@@ -244,6 +287,13 @@ class UIManager {
     `;
   }
 
+  // -----------------------------------------------------------------------
+  // Deep links
+  // -----------------------------------------------------------------------
+  /**
+   * Play the song referenced by `?song=...` once its album is available,
+   * then remove the parameter so a refresh does not replay it.
+   */
   async autoPlayDeepLink() {
     const songId = this.state.pendingDeepLinkSong;
     if (!songId) return;
@@ -270,8 +320,15 @@ class UIManager {
     this.audioPlayer.playSong(startSong, queue.length ? queue : null, true, "album");
   }
 
-  toggleTheme() { Prefs.applyTheme(Prefs.nextToggle()); }
+  // -----------------------------------------------------------------------
+  // Settings and help
+  // -----------------------------------------------------------------------
+  /** Switch between the last-used dark and light themes. */
+  toggleTheme() {
+    Prefs.applyTheme(Prefs.nextToggle());
+  }
 
+  /** Open the settings modal with theme and playback preferences. */
   showSettingsModal() {
     const popups = window.popups;
     if (!popups) return;
@@ -281,7 +338,7 @@ class UIManager {
     const lightThemes = Prefs.listThemes().filter((t) => !t.dark);
 
     const themeCard = ({ key, label, preview }) => `
-      <button type="button" class="popups-theme-card ${key === currentTheme ? "active" : ""}"
+      <button type="button" class="popups-theme-card ${key === currentTheme ? StateClasses.ACTIVE : ""}"
               data-theme-option="${key}" role="radio" aria-checked="${key === currentTheme}" aria-label="${label} theme">
         <span class="popups-theme-preview" style="--preview-bg:${preview.bg};--preview-card:${preview.card};--preview-text:${preview.text};--preview-accent:${preview.accent};">
           <span class="popups-theme-preview-bar"></span>
@@ -324,7 +381,7 @@ class UIManager {
     const setActiveCard = (activeEl) => {
       content.querySelectorAll(".popups-theme-card").forEach((el) => {
         const on = el === activeEl;
-        el.classList.toggle("active", on);
+        el.classList.toggle(StateClasses.ACTIVE, on);
         el.setAttribute("aria-checked", String(on));
       });
     };
@@ -354,6 +411,9 @@ class UIManager {
     }, 50);
   }
 
+  // -----------------------------------------------------------------------
+  // Delegated controls
+  // -----------------------------------------------------------------------
   openSearch()  { this.search.openSearch(); }
   closeSearch() { this.search.closeSearch(); }
   showArtistPopover(artistId, event) { this.contentEvents.showArtistPopover(artistId, event); }
@@ -362,12 +422,14 @@ class UIManager {
   updateMiniPlayer()  { this.player.renderMiniPlayer(); }
   updateProgressOnly() { this.player.updateProgressOnly(); }
 
+  /** Refresh the player drawer in place, or render it when it is open. */
   updateFullPlayer() {
-    const drawer = document.getElementById("full-player-drawer");
+    const drawer = DOM.id(ElementIds.PLAYER_DRAWER);
     if (drawer) this.player.softUpdateDrawer(drawer);
     else if (this.state.isDrawerOpen) this.player.renderFullPlayer();
   }
 
+  /** Show the keyboard-shortcut reference modal. */
   showShortcutsHelp() {
     const shortcuts = [
       ["Space", "Play / Pause"], ["←", "Previous track"], ["→", "Next track"],
@@ -390,6 +452,10 @@ class UIManager {
     `);
   }
 
+  // -----------------------------------------------------------------------
+  // Scrolling and favourites tabs
+  // -----------------------------------------------------------------------
+  /** Smoothly scroll the window back to the top. */
   scrollToTop(duration = 500) {
     const startY = window.scrollY;
     const startTime = performance.now();
@@ -402,13 +468,15 @@ class UIManager {
     requestAnimationFrame(step);
   }
 
+  /** Re-open the artist route for a specific album. */
   refreshArtistContent(artistId, albumId) {
     return this.navigator.goArtist(artistId, albumId);
   }
 
+  /** Swap the favourites tab content without re-rendering the whole page. */
   refreshFavoritesContent(tab) {
     if (this.favTabLoading) return;
-    const favContainer = document.getElementById("favorites-content");
+    const favContainer = DOM.id(ElementIds.FAVORITES_CONTENT);
     if (!favContainer) return;
 
     this.favTabLoading = true;
@@ -420,7 +488,7 @@ class UIManager {
     this.navigator.updateBreadcrumbs();
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.tab === tab);
+      btn.classList.toggle(StateClasses.ACTIVE, btn.dataset.tab === tab);
     });
 
     setTimeout(async () => {
@@ -432,10 +500,12 @@ class UIManager {
     }, 200);
   }
 
+  /** Toggle a song's favourite state through the shared heart manager. */
   async toggleFavAndReRender(songId) {
     await window.heartManager?.toggle("song", songId);
   }
 
+  /** Font Awesome markup for the four heart states. */
   likeStatus(type, isFavorite, isHovered, tempState) {
     if (tempState === "error" || tempState === "exclamation") return `<i class="fa-solid fa-heart-circle-exclamation error-icon"></i>`;
     if (tempState === "check" || tempState === "confirm") return `<i class="fa-solid fa-heart-circle-check confirm-icon"></i>`;
@@ -445,13 +515,18 @@ class UIManager {
 }
 
 // ////////////////////////////////////////////////////////////////////////
-// Event Listeners
+// AppListeners
 // ////////////////////////////////////////////////////////////////////////
+/**
+ * Builds the one-time bindings that live for the whole session: keyboard
+ * shortcuts, context-menu delegation, navigation buttons and search wiring.
+ */
 class AppListeners {
+  /** Document- and window-level listeners (context menu, shortcuts). */
   static global(ui) {
     return [
       {
-        el: document.getElementById("modal-overlay"),
+        el: DOM.id(ElementIds.MODAL_OVERLAY),
         type: "click",
         handler: () => ui.state.modalClose(),
       },
@@ -500,7 +575,7 @@ class AppListeners {
               break;
             case "Escape":
               if (ui.state.isDrawerOpen) ui.closePlayerDrawer();
-              if (document.querySelector(".modal.active")) ui.state.modalClose();
+              if (document.querySelector(`.modal.${StateClasses.ACTIVE}`)) ui.state.modalClose();
               break;
           }
         },
@@ -508,6 +583,7 @@ class AppListeners {
     ];
   }
 
+  /** Click handlers for the navigation links present at startup. */
   static static(ui) {
     const navButtons = document.querySelectorAll("nav .link[data-nav]");
     return Array.from(navButtons).map((btn) => ({
@@ -517,6 +593,7 @@ class AppListeners {
     }));
   }
 
+  /** Startup bindings for chrome that exists before the first render. */
   static init(ui) {
     return [
       {
@@ -525,22 +602,22 @@ class AppListeners {
         handler: () => ui.navigator.onPopState(),
       },
       {
-        el: document.getElementById("breadcrumb-toggle"),
+        el: DOM.id(ElementIds.BREADCRUMB_TOGGLE),
         type: "click",
         handler: () => ui.navigator.toggleBreadcrumb(),
       },
       {
-        el: document.getElementById("open-search"),
+        el: DOM.id(ElementIds.OPEN_SEARCH),
         type: "click",
         handler: () => ui.openSearch(),
       },
       {
-        el: document.getElementById("close-search"),
+        el: DOM.id(ElementIds.CLOSE_SEARCH),
         type: "click",
         handler: () => ui.closeSearch(),
       },
       {
-        el: document.getElementById("search-overlay"),
+        el: DOM.id(ElementIds.SEARCH_OVERLAY),
         type: "click",
         handler: () => ui.closeSearch(),
       },
@@ -558,7 +635,7 @@ class AppListeners {
       })),
       {
         setup: (bind) => {
-          const input = document.getElementById("search-input");
+          const input = DOM.id(ElementIds.SEARCH_INPUT);
           if (!input) return;
           let timer;
           const handler = (e) => {
@@ -592,6 +669,7 @@ class AppListeners {
   static add(ui) { return []; }
   static remove(ui) { return []; }
 
+  /** Attach every listener group and return the list for later cleanup. */
   static bindAll(ui) {
     const bindList = [];
     const attach = (arr) => {
@@ -613,8 +691,12 @@ class AppListeners {
 }
 
 // ////////////////////////////////////////////////////////////////////////
-// Binders
+// ContentEvents
 // ////////////////////////////////////////////////////////////////////////
+/**
+ * Delegated handlers for markup rendered by the route classes. Everything
+ * here runs against the live DOM after each page transition.
+ */
 class ContentEvents {
   constructor(ui) {
     this.ui = ui;
@@ -624,12 +706,17 @@ class ContentEvents {
 
   esc(text = "") { return Utils.esc(text); }
 
+  /** Ensure the shared heart manager is bound inside a result container. */
   setupHeartButton(btn, type, id) {
     window.heartManager?.bindAll(btn?.parentElement || document);
   }
 
   attachHeartEvents() { window.heartManager?.bindAll(document); }
 
+  // -----------------------------------------------------------------------
+  // Playlist editor
+  // -----------------------------------------------------------------------
+  /** Wire the create/edit playlist form, including tag and drag ordering. */
   attachPlaylistEditorEvents(pageKey) {
     const state = this.ui.state;
     const isCreate = pageKey === "createPlaylist";
@@ -771,7 +858,7 @@ class ContentEvents {
           }
 
           case "delete-playlist":
-            window.favoritesPlaylists._confirmDelete(id);
+            window.favoritesPlaylists.confirmDelete(id);
             break;
 
           case "shuffle-play": {
@@ -837,14 +924,18 @@ class ContentEvents {
     }
   }
 
+  // -----------------------------------------------------------------------
+  // Content event delegation
+  // -----------------------------------------------------------------------
   showArtistPopover(artistId, event) { return this.popups.showArtistPopover(artistId, event); }
   showSongMenu(songId, event) { return this.popups.showSongMenu(songId, event); }
 
+  /** Re-bind every interactive element in freshly rendered page content. */
   attachContentEvents() {
     window.heartManager?.prune();
     window.heartManager?.bindAll(document);
 
-    const mainContent = document.getElementById("main-content");
+    const mainContent = DOM.id(ElementIds.MAIN_CONTENT);
     if (mainContent && !mainContent.artistClicksBound) {
       mainContent.artistClicksBound = true;
       mainContent.addEventListener("click", (e) => {
@@ -1016,8 +1107,11 @@ class ContentEvents {
       });
     });
 
+    // ---------------------------------------------------------------------
+    // Playlists page
+    // ---------------------------------------------------------------------
     if (this.ui.state.currentPage === "playlists") {
-      const createPlBtn = document.getElementById("create-playlist-btn");
+      const createPlBtn = DOM.id(ElementIds.CREATE_PLAYLIST_BUTTON);
       if (createPlBtn && !createPlBtn._hasListener) {
         createPlBtn._hasListener = true;
         createPlBtn.addEventListener("click", () => this.ui.createPlaylist());
@@ -1104,6 +1198,9 @@ class ContentEvents {
       this.attachPlaylistEditorEvents("createPlaylist");
     }
 
+    // ---------------------------------------------------------------------
+    // Hover actions (cards)
+    // ---------------------------------------------------------------------
     document.querySelectorAll("[data-hover-action]").forEach((btn) => {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
@@ -1193,8 +1290,12 @@ class ContentEvents {
 }
 
 // ////////////////////////////////////////////////////////////////////////
-// Service worker cache
+// OfflineCache
 // ////////////////////////////////////////////////////////////////////////
+/**
+ * Tracks which songs the service worker has cached and decorates song rows
+ * with an offline badge.
+ */
 class OfflineCache {
   constructor(state) {
     this.state = state;
@@ -1203,17 +1304,20 @@ class OfflineCache {
     this.init();
   }
 
+  /** Absolute URL used as the cache key for a song. */
   normalizeUrl(song) {
     if (!song?.downloadPath) return "";
     try { return new URL(song.downloadPath, window.location.origin).href; }
     catch (e) { return song.downloadPath; }
   }
 
+  /** Whether the song is available offline. */
   isCached(song) {
     const absolute = this.normalizeUrl(song);
     return this.cachedUrls.has(absolute) || this.cachedUrls.has(song?.downloadPath);
   }
 
+  /** Subscribe to service-worker status updates and ask for a first snapshot. */
   init() {
     if (!("serviceWorker" in navigator)) return;
     if (!this.listening) {
@@ -1238,6 +1342,7 @@ class OfflineCache {
     window.addEventListener("sw:ready", () => this.queryStatus());
   }
 
+  /** Ask the active service worker for the current cache contents. */
   queryStatus() {
     const send = () => {
       if (navigator.serviceWorker?.controller) {
@@ -1248,6 +1353,7 @@ class OfflineCache {
     else if (navigator.serviceWorker?.ready) navigator.serviceWorker.ready.then(send).catch(() => {});
   }
 
+  /** Request that a song be cached for offline playback. */
   cacheSong(song) {
     if (!song?.downloadPath) return;
     if (!("serviceWorker" in navigator) || !navigator.serviceWorker.controller) {
@@ -1259,6 +1365,7 @@ class OfflineCache {
     this.state.showToast("Caching song for offline…");
   }
 
+  /** Drop a song from the in-memory set and the IndexedDB cache. */
   removeSong(song) {
     if (!song?.downloadPath) return;
     const absolute = this.normalizeUrl(song);
@@ -1286,6 +1393,7 @@ class OfflineCache {
     } catch (e) {}
   }
 
+  /** Add or remove the offline badge on every rendered song row. */
   badgeRows() {
     document.querySelectorAll("[data-song-id]").forEach((row) => {
       const song = this.state.getSongById(row.dataset.songId);
@@ -1307,8 +1415,12 @@ class OfflineCache {
 }
 
 // ////////////////////////////////////////////////////////////////////////
-// Top-bar search overlay + dropdown results
+// Search
 // ////////////////////////////////////////////////////////////////////////
+/**
+ * Top-bar search overlay: query scoring, grouped results and keyboard
+ * navigation.
+ */
 class Search {
   constructor(ui) {
     this.ui = ui;
@@ -1318,27 +1430,34 @@ class Search {
     this._allSongsPromise = null;
   }
 
+  // -----------------------------------------------------------------------
+  // Overlay lifecycle
+  // -----------------------------------------------------------------------
+  /** Open the overlay and focus the input on desktop. */
   openSearch() {
     this.ui.state.isSearchOpen = true;
     this.ui.state.searchQuery = "";
     document.querySelector(".breadcrumb-wrapper")?.classList.add("search-active");
 
-    const searchBar = document.getElementById("search-bar");
+    const searchBar = DOM.id(ElementIds.SEARCH_BAR);
     if (searchBar) {
       searchBar.classList.remove("hidden");
       searchBar.style.opacity = "0";
       requestAnimationFrame(() => { searchBar.style.opacity = "1"; });
-      if (window.innerWidth > 768) setTimeout(() => document.getElementById("search-input")?.focus(), 150);
+      if (window.innerWidth > 768) {
+        setTimeout(() => DOM.id(ElementIds.SEARCH_INPUT)?.focus(), 150);
+      }
     }
     this.resetResults();
     this.bindKeyboard();
   }
 
+  /** Close the overlay and clear the current query. */
   closeSearch() {
     this.ui.state.isSearchOpen = false;
     this.ui.state.searchQuery = "";
     document.querySelector(".breadcrumb-wrapper")?.classList.remove("search-active");
-    const searchBar = document.getElementById("search-bar");
+    const searchBar = DOM.id(ElementIds.SEARCH_BAR);
     if (searchBar) {
       searchBar.style.opacity = "0";
       setTimeout(() => {
@@ -1346,29 +1465,36 @@ class Search {
         searchBar.style.opacity = "";
       }, 300);
     }
-    const input = document.getElementById("search-input");
+    const input = DOM.id(ElementIds.SEARCH_INPUT);
     if (input) input.value = "";
     this.resetResults();
   }
 
+  /** Return the results container, creating it on first use. */
   getResultsEl() {
-    let el = document.getElementById("search-results-container");
+    let el = DOM.id(ElementIds.SEARCH_RESULTS);
     if (!el) {
       el = document.createElement("div");
-      el.id = "search-results-container";
-      const host = document.querySelector("#search-bar .panel") || document.getElementById("search-bar");
+      el.id = ElementIds.SEARCH_RESULTS;
+      const host =
+        document.querySelector(`#${ElementIds.SEARCH_BAR} .panel`) || DOM.id(ElementIds.SEARCH_BAR);
       host?.appendChild(el);
     }
     return el;
   }
 
+  /** Empty the results panel and reset keyboard selection. */
   resetResults() {
-    const el = document.getElementById("search-results-container");
+    const el = DOM.id(ElementIds.SEARCH_RESULTS);
     if (el) { el.className = "results hidden"; el.innerHTML = ""; }
     this.activeIndex = -1;
     this.lastQueue = null;
   }
 
+  // -----------------------------------------------------------------------
+  // Result collection
+  // -----------------------------------------------------------------------
+  /** Recompute and render the dropdown for the current query. */
   async updateDropdown() {
     if (!this.ui.state.isSearchOpen) return;
     const query = (this.ui.state.searchQuery || "").trim();
@@ -1393,6 +1519,10 @@ class Search {
     this.attachResultEvents(el);
   }
 
+  /**
+   * Score songs, artists, albums and playlists against `query` and return
+   * the best match plus grouped suggestions.
+   */
   collectHits(query) {
     const state = this.ui.state;
     const lower = query.toLowerCase();
@@ -1474,6 +1604,10 @@ class Search {
     return escaped.replace(rx, '<mark class="sr-hl">$1</mark>');
   }
 
+  // -----------------------------------------------------------------------
+  // Rendering
+  // -----------------------------------------------------------------------
+  /** Render the highlighted "top result" panel. */
   renderHero(top, query) {
     const kindLabel = { song: "Song", artist: "Artist", album: "Album", playlist: "Playlist" };
     let art = "", title = "", sub = "", attrs = "", playBtn = "";
@@ -1568,6 +1702,7 @@ class Search {
     `;
   }
 
+  /** Render every result group, or the empty state when nothing matches. */
   renderDropdown() {
     const query = (this.ui.state.searchQuery || "").trim();
     if (!query) return "";
@@ -1603,6 +1738,10 @@ class Search {
     return html;
   }
 
+  // -----------------------------------------------------------------------
+  // Interaction
+  // -----------------------------------------------------------------------
+  /** Open (or play) the result described by an element's data attributes. */
   async activateItem(el, forcePlay = false) {
     if (!el) return;
     const d = el.dataset;
@@ -1664,9 +1803,10 @@ class Search {
     );
   }
 
+  /** Arrow/Enter navigation inside the results list. */
   bindKeyboard() {
     if (this.keyboardBound) return;
-    const input = document.getElementById("search-input");
+    const input = DOM.id(ElementIds.SEARCH_INPUT);
     if (!input) return;
     this.keyboardBound = true;
 
@@ -1694,8 +1834,12 @@ class Search {
 }
 
 // ////////////////////////////////////////////////////////////////////////
-// Right-click / long-press actions
+// ContextMenu
 // ////////////////////////////////////////////////////////////////////////
+/**
+ * Right-click / long-press menu for songs, albums, artists and playlists.
+ * The menu is created on demand and removed after its hide transition.
+ */
 class ContextMenu {
   constructor() {
     this.el = null;
@@ -1717,6 +1861,7 @@ class ContextMenu {
     });
   }
 
+  /** Build, position and show the menu for the given entity ids. */
   show(x, y, data) {
     this.hide();
 
@@ -1724,66 +1869,14 @@ class ContextMenu {
     menu.id = "mybeats-context-menu";
     menu.className = "mb-context-menu";
 
-    let items = "";
-    if (data.songId) {
-      const song = window.uiManager?.state?.getSongById(data.songId);
-      if (song) {
-        const isFav = window.uiManager.favorites.isSong(data.songId);
-        items += `
-        <span class="dropdownHeader">Song Options</span>
-        <div class="mb-ctx-divider"></div>
-          <button class="mb-ctx-item" data-ctx="play-song" data-id="${data.songId}"><i class='faudsb fa-circle-play'></i> Play</button>
-          <button class="mb-ctx-item" data-ctx="fav-song" data-id="${data.songId}"><i class="fa-solid fa-heart ${isFav ? "liked-icon" : "not-liked-icon"}"></i> ${isFav ? "Remove from Favorites" : "Add to Favorites"}</button>
-          <button class="mb-ctx-item" data-ctx="add-playlist" data-id="${data.songId}"><i class='faudsb fa-album-collection-circle-plus'></i> Add to Playlist</button>
-        `;
-      }
-    }
-    if (data.albumId && data.artistId) {
-      items += `
-        <span class="dropdownHeader">Album Options</span>
-        <div class="mb-ctx-divider"></div>      
-        <button class="mb-ctx-item" data-ctx="play-album" data-artist="${data.artistId}" data-album="${data.albumId}"><i class='faudsb fa-circle-play'></i> Play Album</button>
-        <button class="mb-ctx-item" data-ctx="shuffle-album" data-artist="${data.artistId}" data-album="${data.albumId}"><i class='faudsb fa-shuffle'></i> Shuffle Album</button>
-        <button class="mb-ctx-item" data-ctx="view-album" data-artist="${data.artistId}" data-album="${data.albumId}"><i class='faudsb fa-album-circle-user'></i> View Album</button>
-      `;
-    }
-    if (data.artistId && !data.albumId) {
-      items += `
-        <span class="dropdownHeader">Artist Options</span>
-        <div class="mb-ctx-divider"></div>
-        <button class="mb-ctx-item" data-ctx="view-artist" data-artist="${data.artistId}"><i class='faudsb fa-square-user'></i> View Artist</button>
-        <button class="mb-ctx-item" data-ctx="play-artist" data-artist="${data.artistId}"><i class='faudsb fa-circle-play'></i> Play Artist</button>
-        <button class="mb-ctx-item" data-ctx="fav-artist" data-artist="${data.artistId}"><i class="fa-solid fa-heart not-liked-icon"></i> Favorite Artist</button>
-      `;
-    }
-    if (data.playlistId) {
-      items += `
-        <span class="dropdownHeader">Playlist Options</span>
-        <div class="mb-ctx-divider"></div>
-        <button class="mb-ctx-item" data-ctx="play-playlist" data-playlist="${data.playlistId}"><i class='faudsb fa-circle-play'></i> Play Playlist</button>
-        <button class="mb-ctx-item" data-ctx="shuffle-playlist" data-playlist="${data.playlistId}"><i class='faudsb fa-shuffle'></i> Shuffle Playlist</button>
-        <button class="mb-ctx-item" data-ctx="edit-playlist" data-playlist="${data.playlistId}"><i class='faudsb fa-file-pen'></i> Edit Playlist</button>
-      `;
-    }
+    const items = this._buildMenuItems(data);
     if (!items) return;
 
     menu.innerHTML = items;
     document.body.appendChild(menu);
     this.el = menu;
 
-    const margin = 8;
-    const w = menu.offsetWidth;
-    const h = menu.offsetHeight;
-    let posX = x;
-    let posY = y;
-
-    if (posX + w > window.innerWidth - margin) posX = window.innerWidth - w - margin;
-    if (posY + h > window.innerHeight - margin) posY = window.innerHeight - h - margin;
-    if (posX < margin) posX = margin;
-    if (posY < margin) posY = margin;
-
-    menu.style.left = posX + "px";
-    menu.style.top = posY + "px";
+    this._position(menu, x, y);
 
     requestAnimationFrame(() => {
       if (this.el === menu) menu.classList.add("mb-context-menu-visible");
@@ -1825,6 +1918,70 @@ class ContextMenu {
     });
   }
 
+  /** Build the menu markup for whichever entity ids are present. */
+  _buildMenuItems(data) {
+    let items = "";
+    if (data.songId) {
+      const song = window.uiManager?.state?.getSongById(data.songId);
+      if (song) {
+        const isFav = window.uiManager.favorites.isSong(data.songId);
+        items += `
+        <span class="dropdownHeader">Song Options</span>
+        <div class="mb-ctx-divider"></div>
+          <button class="mb-ctx-item" data-ctx="play-song" data-id="${data.songId}"><i class='faudsb fa-circle-play'></i> Play</button>
+          <button class="mb-ctx-item" data-ctx="fav-song" data-id="${data.songId}"><i class="fa-solid fa-heart ${isFav ? "liked-icon" : "not-liked-icon"}"></i> ${isFav ? "Remove from Favorites" : "Add to Favorites"}</button>
+          <button class="mb-ctx-item" data-ctx="add-playlist" data-id="${data.songId}"><i class='faudsb fa-album-collection-circle-plus'></i> Add to Playlist</button>
+        `;
+      }
+    }
+    if (data.albumId && data.artistId) {
+      items += `
+        <span class="dropdownHeader">Album Options</span>
+        <div class="mb-ctx-divider"></div>      
+        <button class="mb-ctx-item" data-ctx="play-album" data-artist="${data.artistId}" data-album="${data.albumId}"><i class='faudsb fa-circle-play'></i> Play Album</button>
+        <button class="mb-ctx-item" data-ctx="shuffle-album" data-artist="${data.artistId}" data-album="${data.albumId}"><i class='faudsb fa-shuffle'></i> Shuffle Album</button>
+        <button class="mb-ctx-item" data-ctx="view-album" data-artist="${data.artistId}" data-album="${data.albumId}"><i class='faudsb fa-album-circle-user'></i> View Album</button>
+      `;
+    }
+    if (data.artistId && !data.albumId) {
+      items += `
+        <span class="dropdownHeader">Artist Options</span>
+        <div class="mb-ctx-divider"></div>
+        <button class="mb-ctx-item" data-ctx="view-artist" data-artist="${data.artistId}"><i class='faudsb fa-square-user'></i> View Artist</button>
+        <button class="mb-ctx-item" data-ctx="play-artist" data-artist="${data.artistId}"><i class='faudsb fa-circle-play'></i> Play Artist</button>
+        <button class="mb-ctx-item" data-ctx="fav-artist" data-artist="${data.artistId}"><i class="fa-solid fa-heart not-liked-icon"></i> Favorite Artist</button>
+      `;
+    }
+    if (data.playlistId) {
+      items += `
+        <span class="dropdownHeader">Playlist Options</span>
+        <div class="mb-ctx-divider"></div>
+        <button class="mb-ctx-item" data-ctx="play-playlist" data-playlist="${data.playlistId}"><i class='faudsb fa-circle-play'></i> Play Playlist</button>
+        <button class="mb-ctx-item" data-ctx="shuffle-playlist" data-playlist="${data.playlistId}"><i class='faudsb fa-shuffle'></i> Shuffle Playlist</button>
+        <button class="mb-ctx-item" data-ctx="edit-playlist" data-playlist="${data.playlistId}"><i class='faudsb fa-file-pen'></i> Edit Playlist</button>
+      `;
+    }
+    return items;
+  }
+
+  /** Keep the menu inside the viewport, offset from the pointer. */
+  _position(menu, x, y) {
+    const margin = 8;
+    const w = menu.offsetWidth;
+    const h = menu.offsetHeight;
+    let posX = x;
+    let posY = y;
+
+    if (posX + w > window.innerWidth - margin) posX = window.innerWidth - w - margin;
+    if (posY + h > window.innerHeight - margin) posY = window.innerHeight - h - margin;
+    if (posX < margin) posX = margin;
+    if (posY < margin) posY = margin;
+
+    menu.style.left = posX + "px";
+    menu.style.top = posY + "px";
+  }
+
+  /** Remove the menu from the document. */
   hide() {
     if (!this.el) return;
     const el = this.el;
@@ -1837,10 +1994,3 @@ class ContextMenu {
     setTimeout(done, 250);
   }
 }
-
-window.AppListeners = AppListeners;
-window.ContentEvents = ContentEvents;
-window.ContextMenu = ContextMenu;
-window.OfflineCache = OfflineCache;
-window.Search = Search;
-window.UIManager = UIManager;

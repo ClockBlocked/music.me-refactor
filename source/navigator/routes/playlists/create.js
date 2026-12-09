@@ -1,11 +1,15 @@
-// /////////////////////////////////////////////////
-// Create Playlist
-// /////////////////////////////////////////////////
+/**
+ * navigator/routes/playlists/create.js — Create playlist route
+ * ---------------------------------------------------------------------------
+ * Editor for a draft playlist. Nothing is persisted until the user presses
+ * Create; the draft lives on `ui.state.draftPlaylist`.
+ */
 class CreatePlaylist {
   constructor(ui) {
     this.ui = ui;
   }
 
+  /** Start a fresh draft and return it. */
   reset() {
     const count = (this.ui.state.playlists?.length || 0) + 1;
     this.ui.state.draftPlaylist = {
@@ -17,6 +21,7 @@ class CreatePlaylist {
     return this.ui.state.draftPlaylist;
   }
 
+  /** Full editor markup for the current draft. */
   render() {
     const state = this.ui.state;
     const draft = state.draftPlaylist || this.reset();
@@ -66,7 +71,7 @@ class CreatePlaylist {
           </div>
         </div>
         <div class="edit-playlist-toolbar">
-          <button class="edit-playlist-tool" data-action="add-songs"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> Add Songs</button>
+          <button class="edit-playlist-tool" data-action="add-songs">${Icons.general.plus(18)} Add Songs</button>
         </div>
         <div class="edit-playlist-songs" id="create-playlist-songs">
           ${songs
@@ -88,6 +93,7 @@ class CreatePlaylist {
     `;
   }
 
+  /** Cover artwork: empty state, single image, or a 2×2 mosaic. */
   coverPreview(draft) {
     const state = this.ui.state;
     const songs = draft.songs
@@ -100,5 +106,3 @@ class CreatePlaylist {
     return `<div class="edit-cover-mosaic">${songs.map((song) => `<img src="${song.coverUrl}" class="edit-cover-quarter" alt="">`).join("")}</div>`;
   }
 }
-
-window.CreatePlaylist = CreatePlaylist;

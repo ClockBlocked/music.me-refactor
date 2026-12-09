@@ -1,10 +1,28 @@
-
-
-
+/**
+ * downloads.js — Downloads, ID3 tagging and video
+ * ---------------------------------------------------------------------------
+ * Everything behind “download this song” and “watch the video”:
+ *
+ *   1. ID3v2Writer          ID3v2.3 tag builder (text, comment, artwork)
+ *   2. Download helpers     ID3 stripping, filenames, blob/URL downloads
+ *   3. YouTubeService       Data API search + IFrame player lifecycle
+ *   4. DownloadSheet        Metadata editor sheet and batch download flow
+ *   5. DownloadManager      Audio fetch, tagging and file output
+ *   6. VideoController      Replaces the album artwork with a YouTube player
+ *   7. Bootstrap            Delegated actions and the public namespace
+ *
+ * Depends on: map.js (Config, ElementIds, Icons, StateClasses, DOM),
+ * Utils, Prefs and the shared `window.uiManager` instance.
+ */
 
 (function () {
   "use strict";
 
+  // //////////////////////////////////////////////////////////////////////
+  // ID3v2 tag writer
+  // //////////////////////////////////////////////////////////////////////
+
+  /** Builds a minimal ID3v2.3 tag that media players can read. */
   class ID3v2Writer {
     constructor() {
       this.frames = [];
@@ -133,6 +151,11 @@
     }
   }
 
+  // //////////////////////////////////////////////////////////////////////
+  // Download helpers
+  // //////////////////////////////////////////////////////////////////////
+
+  /** Remove an existing ID3v2 tag so the new one is the only tag. */
   function stripExistingID3(arrayBuffer) {
     const bytes = new Uint8Array(arrayBuffer);
     if (bytes.length >= 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
@@ -145,6 +168,8 @@
     }
     return arrayBuffer;
   }
+
+  /** Strip characters that are invalid in filenames. */
   function sanitizeFilename(value, fallback = "song") {
     const text = String(value == null ? "" : value)
       .replace(/[\\/:*?"<>|]+/g, "")
@@ -152,6 +177,8 @@
       .trim();
     return text || fallback;
   }
+
+  /** Download a Blob and revoke its object URL afterwards. */
   function triggerDownloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -165,6 +192,8 @@
       a.remove();
     }, 400);
   }
+
+  /** Navigate to a direct download URL (used when CORS blocks tagging). */
   function triggerDownloadUrl(url, filename) {
     const a = document.createElement("a");
     a.href = url;
@@ -175,6 +204,8 @@
     a.click();
     setTimeout(() => a.remove(), 400);
   }
+
+  /** Infer an image MIME type from its URL. */
   function guessMime(url) {
     const path = String(url || "").split("?")[0].toLowerCase();
     if (path.endsWith(".png")) return "image/png";
@@ -184,8 +215,13 @@
     return "image/jpeg";
   }
 
+  // //////////////////////////////////////////////////////////////////////
+  // YouTube service
+  // //////////////////////////////////////////////////////////////////////
 
-  
+  const YOUTUBE_IFRAME_API = "https://www.youtube.com/iframe_api";
+
+  /** Search the YouTube Data API and drive the IFrame player. */
   class YouTubeService {
     constructor() {
       this.cache = new Map();
@@ -194,7 +230,7 @@
     }
 
     static get apiKey() {
-      return (window.Prefs && Prefs.get("youtubeApiKey", "")) || window.MYBEATS_YT_API_KEY || "";
+      return Prefs.get("youtubeApiKey", "") || window.MYBEATS_YT_API_KEY || "";
     }
 
     get available() {
@@ -204,6 +240,7 @@
     // ----------------------------------------------
     // Search
     // ----------------------------------------------
+    /** Look up the best matching video for a query (cached). */
     async search(query) {
       const key = String(query || "").trim().toLowerCase();
       if (!key) return null;
@@ -237,6 +274,7 @@
       return result;
     }
 
+    /** Build the search phrase used to find a song's music video. */
     findMusicVideo(song) {
       if (!song) return null;
       const parts = [song.title, song.artist, "official music video"].filter(Boolean);
@@ -246,6 +284,7 @@
     // ----------------------------------------------
     // IFrame API player
     // ----------------------------------------------
+    /** Load the YouTube IFrame API once and resolve when it is ready. */
     loadApi() {
       if (window.YT && window.YT.Player) return Promise.resolve();
       if (this.apiPromise) return this.apiPromise;
@@ -263,7 +302,7 @@
         };
 
         const script = document.createElement("script");
-        script.src = "https://www.youtube.com/iframe_api";
+        script.src = YOUTUBE_IFRAME_API;
         script.async = true;
         script.onerror = () => reject(new Error("Failed to load YouTube IFrame API"));
         document.head.appendChild(script);
@@ -272,6 +311,7 @@
       return this.apiPromise;
     }
 
+    /** Replace the current player with one bound to `videoId`. */
     async createPlayer(hostEl, videoId, opts = {}) {
       await this.loadApi();
       this.destroyPlayer();
@@ -303,6 +343,7 @@
       });
     }
 
+    /** Tear down the active IFrame player, if any. */
     destroyPlayer() {
       if (this.player) {
         try {
@@ -313,7 +354,11 @@
     }
   }
 
+  // //////////////////////////////////////////////////////////////////////
+  // Download sheet
+  // //////////////////////////////////////////////////////////////////////
 
+  /** Modal sheet for editing metadata before downloading a song or playlist. */
   class DownloadSheet {
     constructor(ui, options = {}) {
       this.ui = ui;
@@ -347,6 +392,7 @@
     // ----------------------------------------------
     // Lifecycle
     // ----------------------------------------------
+    /** Build the sheet, mount it and focus the title field. */
     open() {
       this.metadata = this.initialMetadata(this.song);
       this.el = document.createElement("div");
@@ -366,6 +412,7 @@
       return this;
     }
 
+    /** Animate the sheet away; ignored while a download is running. */
     close() {
       if (!this.el || this.busy) return;
 
@@ -388,6 +435,7 @@
         </label>`;
     }
 
+    /** Render the sheet markup from the current metadata. */
     render() {
       const m = this.metadata;
       const batchCount = this.playlist ? this.playlist.songs?.length || 0 : 0;
@@ -454,6 +502,7 @@
     // ----------------------------------------------
     // Event binding
     // ----------------------------------------------
+    /** Wire sheet-level clicks, field edits and the Escape key. */
     bindEvents() {
       const el = this.el;
 
@@ -513,6 +562,7 @@
     // ----------------------------------------------
     // Progress display
     // ----------------------------------------------
+    /** Update the inline progress bar and its label. */
     setProgress(pct, label) {
       const wrap = this.el?.querySelector("[data-dsheet-progress]");
       const fill = this.el?.querySelector("[data-dsheet-progress-fill]");
@@ -526,6 +576,7 @@
     // ----------------------------------------------
     // Download
     // ----------------------------------------------
+    /** Validate the metadata, then download one song or the whole playlist. */
     async handleDownload() {
       if (this.busy) return;
 
@@ -586,7 +637,13 @@
         this.ui.state.showToast?.(err?.message || "Download failed", "error");
       }
     }
-  } 
+  }
+
+  // //////////////////////////////////////////////////////////////////////
+  // Download manager
+  // //////////////////////////////////////////////////////////////////////
+
+  /** Fetch audio, write tags and hand the finished file to the browser. */
   const DownloadManager = {
     openSheet(song, options = {}) {
       if (!song) return;
@@ -598,6 +655,7 @@
       new DownloadSheet(window.uiManager, { playlist }).open();
     },
 
+    /** Fetch one audio file, tag it, and trigger the browser download. */
     async downloadOne(song, metadata, opts = {}) {
       const onProgress = opts.onProgress || (() => {});
       const audioUrl = this.audioUrl(song);
@@ -647,12 +705,14 @@
       onProgress(100);
     },
 
+    /** Resolve the CDN URL for a song's audio file. */
     audioUrl(song) {
-      const base = window.AUDIO_CDN_BASE;
+      const base = Config.AUDIO_CDN_BASE;
       if (!base || !song?.id) return song?.downloadPath || "";
       return `${base}/${song.id}.mp3`;
     },
 
+    /** Fetch cover artwork for embedding, if the metadata provides a URL. */
     async coverBytes(metadata) {
       const url = metadata?.coverUrl;
       if (!url) return null;
@@ -670,6 +730,7 @@
       }
     },
 
+    /** Build an `Artist - 01 Title.mp3` filename. */
     makeFilename(metadata) {
       const artist = sanitizeFilename(metadata.artist, "Unknown Artist");
       const title = sanitizeFilename(metadata.title, "Untitled");
@@ -679,8 +740,13 @@
     },
   };
 
+  // //////////////////////////////////////////////////////////////////////
+  // Video controller
+  // //////////////////////////////////////////////////////////////////////
 
   const videoSvg = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="3"/><polygon points="10,9 16,12 10,15" fill="currentColor" stroke="none"/><path d="M16 10l5-3v10l-5-3"/></svg>`;
+
+  /** Swaps the album artwork for a YouTube player while a video is open. */
   class VideoController {
     constructor(ui) {
       this.ui = ui;
@@ -697,15 +763,17 @@
     // ----------------------------------------------
     // Public API
     // ----------------------------------------------
+    /** Open the video for `song`, or close it when already open. */
     toggle(song) {
       if (this.isActive) return this.close();
       return this.open(song || this.ui.state.currentSong);
     }
 
+    /** Find and mount a YouTube player for `song`. */
     async open(song) {
       if (!song || this.busy) return;
 
-      const wrapper = document.getElementById("album-wrapper");
+      const wrapper = DOM.id(ElementIds.ALBUM_WRAPPER);
       if (!wrapper) return;
 
       this.busy = true;
@@ -775,6 +843,7 @@
       this.busy = false;
     }
 
+    /** Destroy the player and restore the album artwork. */
     close({ resumeAudio = true } = {}) {
       this.service.destroyPlayer();
       this.player = null;
@@ -791,6 +860,7 @@
       }
     }
 
+    /** Close an open video when the song changes; otherwise refresh the button. */
     onSongChange() {
       if (this.isActive) this.close({ resumeAudio: false });
       else this.updateDrawerUI();
@@ -799,8 +869,9 @@
     // ----------------------------------------------
     // Internal UI sync
     // ----------------------------------------------
+    /** Put the current song's cover back into the album wrapper. */
     restoreArtwork() {
-      const wrapper = document.getElementById("album-wrapper");
+      const wrapper = DOM.id(ElementIds.ALBUM_WRAPPER);
       if (!wrapper) return;
 
       const song = this.ui.state.currentSong;
@@ -814,24 +885,27 @@
       wrapper.innerHTML = `<img src="${Utils.esc(song.coverUrl)}" alt="${Utils.esc(song.title)}" class="album-art">`;
     }
 
+    /** Reflect the video state on the video button and wrapper. */
     updateDrawerUI() {
-      const btn = document.getElementById("video-btn");
+      const btn = DOM.id(ElementIds.VIDEO_BUTTON);
       if (btn) {
         const active = this.isActive;
-        btn.classList.toggle("active", active);
+        btn.classList.toggle(StateClasses.ACTIVE, active);
         btn.setAttribute("title", active ? "Listen to Audio" : "Watch Video");
         btn.setAttribute("aria-label", active ? "Listen to Audio" : "Watch Video");
         btn.innerHTML = active ? Icons.player.play(18) : videoSvg;
       }
 
-      const wrapper = document.getElementById("album-wrapper");
+      const wrapper = DOM.id(ElementIds.ALBUM_WRAPPER);
       if (wrapper) wrapper.classList.toggle("video-mode", this.isActive);
     }
   }
 
+  // //////////////////////////////////////////////////////////////////////
+  // Bootstrap
+  // //////////////////////////////////////////////////////////////////////
 
-
-  
+  /** Lazily attach download/video controllers to the shared UIManager. */
   function ensureController() {
     const ui = window.uiManager;
     if (!ui) return null;
@@ -846,6 +920,7 @@
     }
     return ui;
   }
+  /** Install the delegated download action handlers exactly once. */
   function installDelegates() {
     if (document.mbDownloadDelegated) return;
     document.mbDownloadDelegated = true;
@@ -902,14 +977,6 @@
   }, 250);
 
   window.addEventListener("load", ensureController);
-
-
-  
-  window.ID3v2Writer = ID3v2Writer;
-  window.YouTubeService = YouTubeService;
-  window.DownloadSheet = DownloadSheet;
-  window.DownloadManager = DownloadManager;
-  window.VideoController = VideoController;
 
   window.MyBeats = window.MyBeats || {};
   window.MyBeats.Downloads = {

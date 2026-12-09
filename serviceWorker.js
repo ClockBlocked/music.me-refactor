@@ -6,7 +6,7 @@
    - Caches /library/*.json and static assets
    ============================================================================ */
 
-const SW_VERSION = '20261002-combined';
+const SW_VERSION = '20261206-source-refactor';
 const BASE_PATH = '/music.me';
 const STATIC_CACHE = `mybeats-static-${SW_VERSION}`;
 
@@ -14,17 +14,41 @@ const CORE_ASSETS = [
   `${BASE_PATH}/`,
   `${BASE_PATH}/index.html`,
 
-  // Core app scripts
+  // Glossary
+  `${BASE_PATH}/source/map.js`,
+
+  // Core utilities
+  `${BASE_PATH}/source/core/utils.js`,
+  `${BASE_PATH}/source/core/prefs.js`,
+  `${BASE_PATH}/source/core/color.js`,
+  `${BASE_PATH}/source/core/search.js`,
+  `${BASE_PATH}/source/core/persistence.js`,
+  `${BASE_PATH}/source/core/progress.js`,
+
+  // Application layers
   `${BASE_PATH}/source/jQuery.js`,
-  `${BASE_PATH}/source/boot.js`,
   `${BASE_PATH}/source/runtime.js`,
-  `${BASE_PATH}/source/core.js`,
   `${BASE_PATH}/source/navigator.js`,
-  `${BASE_PATH}/source/builder.js`,
-  `${BASE_PATH}/source/layouts.js`,
   `${BASE_PATH}/source/player.js`,
   `${BASE_PATH}/source/interactions.js`,
+  `${BASE_PATH}/source/builder.js`,
+
+  // Route renderers
+  `${BASE_PATH}/source/navigator/routes/home.js`,
+  `${BASE_PATH}/source/navigator/routes/library/default.js`,
+  `${BASE_PATH}/source/navigator/routes/artist.js`,
+  `${BASE_PATH}/source/navigator/routes/favorites/browse.js`,
+  `${BASE_PATH}/source/navigator/routes/playlists/browse.js`,
+  `${BASE_PATH}/source/navigator/routes/playlists/create.js`,
+  `${BASE_PATH}/source/navigator/routes/playlists/edit.js`,
+  `${BASE_PATH}/source/navigator/routes/error.js`,
+
+  // Legacy renderer (still precached for existing clients)
+  `${BASE_PATH}/source/layouts.js`,
+
+  // Shell + startup
   `${BASE_PATH}/source/shell.js`,
+  `${BASE_PATH}/source/boot.js`,
 
   // Base styles
   `${BASE_PATH}/stylings/base/fonts.css`,

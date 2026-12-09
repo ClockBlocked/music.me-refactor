@@ -1,11 +1,15 @@
-// /////////////////////////////////////////////////
-// Edit Playlist
-// /////////////////////////////////////////////////
+/**
+ * navigator/routes/playlists/edit.js — Edit playlist route
+ * ---------------------------------------------------------------------------
+ * Editor for a saved playlist: metadata, track order, shuffle and delete.
+ * Reads the target from `ui.state.editingPlaylistId`.
+ */
 class EditPlaylist {
   constructor(ui) {
     this.ui = ui;
   }
 
+  /** Full editor markup for the playlist being edited. */
   render() {
     const state = this.ui.state;
     const id = state.editingPlaylistId;
@@ -52,8 +56,8 @@ class EditPlaylist {
           </div>
         </div>
         <div class="edit-playlist-toolbar">
-          <button class="edit-playlist-tool" data-action="shuffle-play"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg> Shuffle Play</button>
-          <button class="edit-playlist-tool" data-action="add-songs"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> Add Songs</button>
+          <button class="edit-playlist-tool" data-action="shuffle-play">${Icons.player.shuffle(18)} Shuffle Play</button>
+          <button class="edit-playlist-tool" data-action="add-songs">${Icons.general.plus(18)} Add Songs</button>
           <button class="edit-playlist-tool edit-playlist-tool-danger" data-action="delete-playlist"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg> Delete</button>
         </div>
         <div class="edit-playlist-songs" id="edit-playlist-songs" data-playlist-id="${Utils.esc(playlist.id)}">
@@ -84,6 +88,7 @@ class EditPlaylist {
     `;
   }
 
+  /** Cover artwork: empty state, single image, or a 2×2 mosaic. */
   coverPreview(playlist) {
     const state = this.ui.state;
     const songs = playlist.songs
@@ -96,5 +101,3 @@ class EditPlaylist {
     return `<div class="edit-cover-mosaic">${songs.map((song) => `<img src="${song.coverUrl}" class="edit-cover-quarter" alt="">`).join("")}</div>`;
   }
 }
-
-window.EditPlaylist = EditPlaylist;

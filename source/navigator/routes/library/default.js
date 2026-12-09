@@ -1,6 +1,20 @@
-// /////////////////////////////////////////////////
-// Library Page
-// /////////////////////////////////////////////////
+/**
+ * navigator/routes/library/default.js — Library route
+ * ---------------------------------------------------------------------------
+ * The browse page: overview, songs, albums, artists, playlists and genres,
+ * with search, filters, sorting and grid/list modes.
+ *
+ *   Library
+ *     Data builders     allSongs / allAlbums / allArtists / allGenres
+ *     Helpers           minutes / esc / pipeline
+ *     Card factories    albumCard / artistCard / playlistCard / songRow …
+ *     Content           contentFor / countFor / viewMeta / sortLabel
+ *     Render + binding  render / refreshContent / hydrate / bindEvents
+ */
+/**
+ * Browse-page controller. Owns the current view, filter, sort, search query and
+ * display mode, builds the page shell, and re-renders content in place.
+ */
 class Library {
   constructor(ui) {
     this.ui = ui;
@@ -16,11 +30,13 @@ class Library {
   // ----------------------------------------------
   // Data builders
   // ----------------------------------------------
+  /** Every song currently held in the shared song cache. */
   allSongs(state) {
     if (!window.MusicStore) return [];
     return Array.from(window.MusicStore.songCache.values());
   }
 
+  /** Albums from the cache, enriched with durations and play counts. */
   allAlbums(state) {
     if (!window.MusicStore) return [];
     const albums = [];
@@ -53,6 +69,7 @@ class Library {
     return albums;
   }
 
+  /** Artist records, enriched with album/song totals and play counts. */
   allArtists(state) {
     if (!window.MusicStore) return [];
     const index = window.MusicStore.index || [];
@@ -84,6 +101,7 @@ class Library {
     });
   }
 
+  /** Genres derived from loaded songs, most common first. */
   allGenres(state) {
     const map = new Map();
     this.allSongs(state).forEach((song) => {
@@ -98,6 +116,7 @@ class Library {
   // ----------------------------------------------
   // Helpers
   // ----------------------------------------------
+  /** Human-readable duration for a collection (e.g. `1 hr 12 min`). */
   minutes(totalSeconds) {
     if (!totalSeconds) return "";
     const m = Math.round(totalSeconds / 60);
@@ -108,6 +127,7 @@ class Library {
     return Utils.esc(text == null ? "" : String(text));
   }
 
+  /** Apply the active filter, search query and sort to `items`. */
   pipeline(items) {
     let out = [...items];
     const filter = this.filter;
@@ -148,6 +168,7 @@ class Library {
   // ----------------------------------------------
   // Card factories
   // ----------------------------------------------
+  /** Grid card for an album. */
   albumCard(album) {
     const isFav = this.ui.favorites.isAlbum(album.albumId);
     const playData = this.esc(JSON.stringify({ artistId: album.artistId, albumId: album.albumId }));
@@ -195,6 +216,7 @@ class Library {
     `;
   }
 
+  /** Grid card for an artist. */
   artistCard(artist) {
     return `
       <article class="artistCard" data-artist-id="${this.esc(artist.id)}">
@@ -223,6 +245,7 @@ class Library {
     `;
   }
 
+  /** Grid card for a playlist, with a four-cover mosaic. */
   playlistCard(playlist, state) {
     const covers = playlist.songs
       .map((id) => state.getSongById(id))
@@ -259,6 +282,7 @@ class Library {
     return `<article class="genreCard" data-genre="${this.esc(genre.name)}"><h3 class="genreName">${this.esc(genre.name)}</h3><p class="genreCount">${genre.count} song${genre.count === 1 ? "" : "s"}</p></article>`;
   }
 
+  /** Table row for a song. */
   songRow(song, index, queue) {
     const isFav = this.ui.favorites.isSong(song.id);
 
@@ -298,6 +322,7 @@ class Library {
   // ----------------------------------------------
   // Content / metadata
   // ----------------------------------------------
+  /** Markup for the active view (overview or one category). */
   contentFor(view) {
     const state = this.ui.state;
 
@@ -353,6 +378,7 @@ class Library {
     `;
   }
 
+  /** Result count label for the active view. */
   countFor(view) {
     const state = this.ui.state;
     const fmt = (n) => `${n.toLocaleString()} item${n === 1 ? "" : "s"}`;
@@ -401,6 +427,7 @@ class Library {
   // ----------------------------------------------
   // Render
   // ----------------------------------------------
+  /** Page shell; content is hydrated after the shell is in the DOM. */
   render() {
     const tabs = [
       ["overview", "Overview"],
@@ -470,6 +497,7 @@ class Library {
     } else if (attempts < 60) setTimeout(() => this.bindWhenReady(attempts + 1), 50);
   }
 
+  /** Ensure the full library is loaded, then swap the loading layer out. */
   async hydrateAll(root) {
     if (!root) return;
     if (!this._loadingPromise) {
@@ -490,6 +518,7 @@ class Library {
     return document.querySelector('[data-page="library"].bp');
   }
 
+  /** Re-render the current view and its header/count in place. */
   refreshContent(withLoading = false) {
     const root = this.getRoot();
     if (!root) return;
@@ -528,6 +557,7 @@ class Library {
     }
   }
 
+  /** Bind per-card behaviours (hearts, menus, album play/queue). */
   hydrate(scope) {
     if (!scope) return;
 
@@ -583,6 +613,7 @@ class Library {
     this.getRoot()?.querySelectorAll(".filterMenu").forEach((menu) => menu.remove());
   }
 
+  /** Pop a filter/sort menu under its anchor button. */
   openMenu(anchorBtn, items, current, onSelect) {
     this.closeMenus();
 
@@ -621,6 +652,7 @@ class Library {
     }, 0);
   }
 
+  /** Build and open the menu for one filter category. */
   openFilterMenu(btn, type) {
     const state = this.ui.state;
     let items = [];
@@ -658,6 +690,7 @@ class Library {
     });
   }
 
+  /** Build and open the sort menu. */
   openSortMenu(btn) {
     const items = [
       { value: "recent", label: "Recently Added" },
@@ -674,6 +707,7 @@ class Library {
     });
   }
 
+  /** Queue every song by an artist and start playback. */
   async playArtist(artistId) {
     const state = this.ui.state;
     const artist = await window.MusicStore.loadArtist(artistId).catch(() => null);
@@ -689,6 +723,7 @@ class Library {
     }
   }
 
+  /** Delegated click/input handling for the library shell (bound once). */
   bindEvents(root) {
     if (!root || root.browseDelegated) return;
     root.browseDelegated = true;
@@ -826,5 +861,3 @@ class Library {
 
   destroy() {}
 }
-
-window.Library = Library;

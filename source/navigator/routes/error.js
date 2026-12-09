@@ -1,11 +1,20 @@
+/**
+ * navigator/routes/error.js — Not-found page
+ * ---------------------------------------------------------------------------
+ * Rendered by AppNavigator when a route cannot be resolved.
+ */
+
 // /////////////////////////////////////////////////
-// Error 404 Page
+// Error 404 page
 // /////////////////////////////////////////////////
+
+/** Static 404 screen with links back to Home or the previous page. */
 class Error404 {
   constructor(ui) {
     this.ui = ui;
   }
 
+  /** @returns {string} The 404 page markup. */
   render() {
     return `
       <div data-page="404" class="page animate-fadeInUp">
@@ -23,5 +32,3 @@ class Error404 {
     `;
   }
 }
-
-window.Error404 = Error404;

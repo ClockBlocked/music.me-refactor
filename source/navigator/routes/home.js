@@ -1,7 +1,44 @@
-// /////////////////////////////////////////////////
-// Home Page
-// /////////////////////////////////////////////////
+/**
+ * navigator/routes/home.js — Home route
+ * ---------------------------------------------------------------------------
+ * Builds the home dashboard and keeps it live while the app is running.
+ *
+ *   Data sources    Derived views over MusicStore and PlayerState
+ *   Bootstrap       Parallel loaders for each card
+ *   Card patching   Replacing and ordering cards in the dashboard grid
+ *   Shared helpers  Escaping, inline icons and small markup primitives
+ *   Hero            Page intro and the featured-release card
+ *   Discover        Artist carousel with per-artist song previews
+ *   Genres          Genre marquee derived from the library index
+ *   Collections     User playlists rendered as cover mosaics
+ *   Rows            Song and rank rows used by several cards
+ *   Sections        Recently played, most played, library and favourites
+ *   Render          `render()` composes the dashboard
+ *   Events          Delegated click/keyboard handling for every card action
+ *   Live updates    Reacts to playback, favourite, library and playlist events
+ *   Card focus      Tracks which dashboard card is focused
+ */
+
+/**
+ * Controller for the home route. Owns the dashboard markup, its data loaders
+ * and all delegated interaction handling for the cards it renders.
+ */
 class Home {
+  /** Guards against binding the global live-update listeners more than once. */
+  static liveBound = false;
+
+  /** Visual order used when inserting a card that is not in the DOM yet. */
+  static CARD_ORDER = [
+    "releases",
+    "recents",
+    "library",
+    "most-played",
+    "favorites",
+    "discover",
+    "collections",
+    "genres",
+  ];
+
   constructor(ui) {
     this.ui = ui;
     this.recentLimit = 15;
@@ -15,6 +52,10 @@ class Home {
     this.bindLiveUpdates();
   }
 
+  // //////////////////////////////////////////////////////////////////////
+  // Data sources
+  // //////////////////////////////////////////////////////////////////////
+
   buildSongs(state) {
     return window.pagesActions?.buildSongs() || [];
   }
@@ -23,6 +64,7 @@ class Home {
     return window.pagesActions?.buildAlbums() || [];
   }
 
+  /** Group library artists by genre, most populated first. */
   buildGenres(state) {
     const index = window.MusicStore?.index || [];
     const map = new Map();
@@ -39,11 +81,14 @@ class Home {
     return this._featuredRelease || null;
   }
 
+  /** Counters shown on the library card. */
   getCounts(state) {
     const index = window.MusicStore?.index || [];
     return {
       songs: window.MusicStore?.songCache?.size || 0,
-      albums: Array.from(window.MusicStore?.albumCache?.values() || []).filter((a) => !a._discographyOnly).length,
+      albums: Array.from(window.MusicStore?.albumCache?.values() || []).filter(
+        (album) => !album._discographyOnly
+      ).length,
       artists: index.length,
       playlists: (state.playlists || []).length,
     };
@@ -53,17 +98,62 @@ class Home {
     return this.discoverCache || [];
   }
 
-  genreTile(genre) {
-    const name = this.esc(genre.name);
-    const count = genre.count;
-    return `
-      <button type="button" class="genreTile" data-genre="${name}" aria-label="Genre ${name}">
-        <span class="genreTileArt" aria-hidden="true">${genre.coverUrl ? `<img src="${this.esc(genre.coverUrl)}" alt="" loading="lazy">` : ""}</span>
-        <span class="genreTileBody"><span class="genreTileName">${name}</span><span class="genreTileCount">${count} artist${count === 1 ? "" : "s"}</span></span>
-      </button>
-    `;
+  shuffle(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
   }
 
+  /** Listening history resolved to full song records. */
+  getRecent(state) {
+    return (state.recentlyPlayed || [])
+      .slice(0, this.recentLimit)
+      .map((song) => state.getSongById(song.id) || song)
+      .filter(Boolean);
+  }
+
+  /** Top songs paired with their play counts. */
+  getMostPlayed(state) {
+    const songs =
+      typeof state.getMostPlayed === "function" ? state.getMostPlayed(this.mostPlayedLimit) : [];
+    return songs.map((song) => ({
+      song,
+      plays: state.getPlayCount ? state.getPlayCount(song.id) : 0,
+    }));
+  }
+
+  /** Counts and artwork used by the favourites card. */
+  getFavSummary(state) {
+    const songCount = (state.favoriteSongs || []).length;
+    const albumCount = (state.favoriteAlbums || []).length;
+    const artistCount = (state.favoriteArtists || []).length;
+
+    let coverUrl = "";
+    const latestSongId = [...(state.favoriteSongs || [])].pop();
+    const latestSong = latestSongId != null ? state.getSongById(latestSongId) : null;
+
+    if (latestSong?.coverUrl) {
+      coverUrl = latestSong.coverUrl;
+    } else {
+      const latestAlbumId = [...(state.favoriteAlbums || [])].pop();
+      const latestAlbum = latestAlbumId != null ? state.getAlbumById(latestAlbumId) : null;
+      if (latestAlbum?.coverUrl) coverUrl = latestAlbum.coverUrl;
+    }
+
+    return { songCount, albumCount, artistCount, coverUrl };
+  }
+
+  // //////////////////////////////////////////////////////////////////////
+  // Bootstrap
+  // //////////////////////////////////////////////////////////////////////
+
+  /**
+   * Load every card's data in parallel, then patch the rendered cards in place.
+   * Concurrent calls share the same promise until the load settles.
+   */
   async bootstrap() {
     if (this._bootstrapPromise) return this._bootstrapPromise;
 
@@ -88,13 +178,14 @@ class Home {
   }
 
   refreshLoadedCards() {
-    this.patchCard("releases",     this.renderNewRelease(this._featuredRelease));
-    this.patchCard("discover",     this.renderDiscover(this.ui.state));
-    this.patchCard("recents",      this.renderRecentlyPlayed(this.getRecent(this.ui.state)));
-    this.patchCard("most-played",  this.renderMostPlayed(this.getMostPlayed(this.ui.state)));
-    this.patchCard("favorites",    this.renderFavoritesCard());
+    this.patchCard("releases", this.renderNewRelease(this._featuredRelease));
+    this.patchCard("discover", this.renderDiscover(this.ui.state));
+    this.patchCard("recents", this.renderRecentlyPlayed(this.getRecent(this.ui.state)));
+    this.patchCard("most-played", this.renderMostPlayed(this.getMostPlayed(this.ui.state)));
+    this.patchCard("favorites", this.renderFavoritesCard());
   }
 
+  /** Pick a random artist and album for the featured card. */
   async bootstrapNewRelease() {
     if (this._featuredRelease) return;
     const index = window.MusicStore?.index || [];
@@ -117,6 +208,7 @@ class Home {
     };
   }
 
+  /** Pick a few artists and one album's songs for each discovery slot. */
   async bootstrapDiscover() {
     if (Array.isArray(this.discoverCache) && this.discoverCache.length) return;
     const index = window.MusicStore?.index || [];
@@ -145,6 +237,7 @@ class Home {
     this.discoverIndex = 0;
   }
 
+  /** Load any listening-history songs that are not cached yet. */
   async bootstrapRecent() {
     const recent = (this.ui.state.recentlyPlayed || []).slice(0, this.recentLimit);
     if (!recent.length) return;
@@ -163,6 +256,7 @@ class Home {
     );
   }
 
+  /** Load any most-played songs that are not cached yet. */
   async bootstrapMostPlayed() {
     const entries = this.getMostPlayed(this.ui.state);
     if (!entries.length) return;
@@ -182,6 +276,7 @@ class Home {
     );
   }
 
+  /** Load any favourited songs or albums that are not cached yet. */
   async bootstrapFavorites() {
     const state = this.ui.state;
     const toLoad = new Map();
@@ -204,6 +299,14 @@ class Home {
     );
   }
 
+  // //////////////////////////////////////////////////////////////////////
+  // Card patching
+  // //////////////////////////////////////////////////////////////////////
+
+  /**
+   * Replace (or insert) one dashboard card, preserving the visual card order.
+   * An empty `html` removes the card.
+   */
   patchCard(cardKey, html) {
     if (!this.isActive()) {
       return;
@@ -227,11 +330,11 @@ class Home {
     if (existing) {
       existing.replaceWith(fresh);
     } else {
-      const ORDER = ["releases", "recents", "library", "most-played", "favorites", "discover", "collections", "genres"];
-      const idx = ORDER.indexOf(cardKey);
+      const order = Home.CARD_ORDER;
+      const idx = order.indexOf(cardKey);
       let inserted = false;
       for (const child of grid.children) {
-        if (ORDER.indexOf(child.dataset.card) > idx) {
+        if (order.indexOf(child.dataset.card) > idx) {
           grid.insertBefore(fresh, child);
           inserted = true;
           break;
@@ -243,48 +346,20 @@ class Home {
     window.heartManager?.bindAll(fresh);
   }
 
-  shuffle(arr) {
-    const a = [...arr];
-    for (let i = a.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [a[i], a[j]] = [a[j], a[i]];
-    }
-    return a;
-  }
+  // //////////////////////////////////////////////////////////////////////
+  // Shared helpers
+  // //////////////////////////////////////////////////////////////////////
 
-  getRecent(state) {
-    return (state.recentlyPlayed || [])
-      .slice(0, this.recentLimit)
-      .map((song) => state.getSongById(song.id) || song)
-      .filter(Boolean);
-  }
-  getMostPlayed(state) {
-    const songs =
-      typeof state.getMostPlayed === "function" ? state.getMostPlayed(this.mostPlayedLimit) : [];
-    return songs.map((song) => ({
-      song,
-      plays: state.getPlayCount ? state.getPlayCount(song.id) : 0,
-    }));
-  }
-
-  getFavSummary(state) {
-    const songCount = (state.favoriteSongs || []).length;
-    const albumCount = (state.favoriteAlbums || []).length;
-    const artistCount = (state.favoriteArtists || []).length;
-
-    let coverUrl = "";
-    const latestSongId = [...(state.favoriteSongs || [])].pop();
-    const latestSong = latestSongId != null ? state.getSongById(latestSongId) : null;
-
-    if (latestSong?.coverUrl) {
-      coverUrl = latestSong.coverUrl;
-    } else {
-      const latestAlbumId = [...(state.favoriteAlbums || [])].pop();
-      const latestAlbum = latestAlbumId != null ? state.getAlbumById(latestAlbumId) : null;
-      if (latestAlbum?.coverUrl) coverUrl = latestAlbum.coverUrl;
-    }
-
-    return { songCount, albumCount, artistCount, coverUrl };
+  /** Render one genre tile used by the genre marquee. */
+  genreTile(genre) {
+    const name = this.esc(genre.name);
+    const count = genre.count;
+    return `
+      <button type="button" class="genreTile" data-genre="${name}" aria-label="Genre ${name}">
+        <span class="genreTileArt" aria-hidden="true">${genre.coverUrl ? `<img src="${this.esc(genre.coverUrl)}" alt="" loading="lazy">` : ""}</span>
+        <span class="genreTileBody"><span class="genreTileName">${name}</span><span class="genreTileCount">${count} artist${count === 1 ? "" : "s"}</span></span>
+      </button>
+    `;
   }
 
   esc(text) {
@@ -345,6 +420,10 @@ class Home {
     return `<div class="hp-empty">${this.esc(text)}</div>`;
   }
 
+  // //////////////////////////////////////////////////////////////////////
+  // Hero
+  // //////////////////////////////////////////////////////////////////////
+
   renderHeader() {
     return `
       <header class="pageHeader heroIntro" style="--i:0">
@@ -363,6 +442,7 @@ class Home {
     `;
   }
 
+  /** Play the featured album from its first track. */
   async playFeatured() {
     const release = this._featuredRelease;
     if (!release) return;
@@ -373,9 +453,9 @@ class Home {
     if (songs.length) this.ui.audioPlayer.playSong(songs[0], songs, true, "home");
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Discover
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
 
   discoverSongRow(song, index) {
     const isPlaying = String(this.ui.state.currentSong?.id) === String(song.id);
@@ -415,6 +495,7 @@ class Home {
     `;
   }
 
+  /** Discover carousel for the currently cached artist picks. */
   renderDiscover(state) {
     const artists = this.getDiscoverArtists(state);
     if (!artists.length) return "";
@@ -436,6 +517,7 @@ class Home {
     `;
   }
 
+  /** Move the discovery carousel by one artist. */
   moveDiscover(delta) {
     const artists = this.discoverCache || [];
     if (!artists.length) return;
@@ -447,6 +529,7 @@ class Home {
     this.discoverIndex = next;
     this.syncDiscover();
   }
+  /** Apply the current discovery index to the DOM. */
   syncDiscover() {
     if (!this.isActive()) return;
     const root = this.getRoot();
@@ -456,7 +539,7 @@ class Home {
     if (!track) return;
 
     const total = track.children.length;
-    if (!total) return;
+        if (!total) return;
 
     const index = Math.max(0, Math.min(total - 1, this.discoverIndex || 0));
     this.discoverIndex = index;
@@ -470,6 +553,7 @@ class Home {
     const counter = root.querySelector("[data-discover-counter]");
     if (counter) counter.textContent = `${index + 1} / ${total}`;
   }
+  /** Replace the discover card after refreshing the artist picks. */
   rebuildDiscoverCard() {
     if (!this.isActive()) return;
     const root = this.getRoot();
@@ -503,10 +587,11 @@ class Home {
     this.syncNowPlaying();
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Genres
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
 
+  /** Genre marquee card. */
   renderGenres(state) {
     const genres = this.buildGenres(state).slice(0, this.genreLimit);
     if (!genres.length) return "";
@@ -525,6 +610,7 @@ class Home {
       </section>
     `;
   }
+  /** Apply the current genre focus to the marquee. */
   syncGenreFocus() {
     const root = this.getRoot();
     if (!root) return;
@@ -560,9 +646,9 @@ class Home {
     this.ui.navigate("library");
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Collections
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   collectionCard(playlist, index, state) {
     const songs = (playlist.songs || [])
       .map((id) => (typeof state.getSongById === "function" ? state.getSongById(id) : null))
@@ -607,6 +693,7 @@ class Home {
     }
     return `<div class="collectionGrid">${playlists.map((pl, i) => this.collectionCard(pl, i, state)).join("")}</div>`;
   }
+  /** Playlist collections card. */
   renderCollections(state) {
     return `
       <article class="musicCard collectionsCard" data-card="collections">
@@ -620,6 +707,7 @@ class Home {
       </article>
     `;
   }
+  /** Re-render the collections list in place. */
   syncCollections() {
     if (!this.isActive()) return;
     const root = this.getRoot();
@@ -634,9 +722,9 @@ class Home {
     wrap.classList.add("hp-swap");
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Rows / cards
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   songRow(song) {
     const isFav = this.ui.favorites.isSong(song.id);
     const isPlaying = String(this.ui.state.currentSong?.id) === String(song.id);
@@ -676,9 +764,10 @@ class Home {
     `;
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Section renderers
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  /** Recently played card, including its empty state. */
   renderRecentlyPlayed(recent) {
     return `
       <article class="musicCard recentlyPlayed" data-card="recents">
@@ -710,6 +799,7 @@ class Home {
       </div>
     `;
   }
+  /** Featured release hero card. */
   renderNewRelease(release) {
     if (!release) return "";
 
@@ -747,6 +837,7 @@ class Home {
       </article>
     `;
   }
+  /** Most played ranking card. */
   renderMostPlayed(mostPlayed) {
     return `
       <article class="musicCard mostPlayed" data-card="most-played">
@@ -760,6 +851,7 @@ class Home {
       </article>
     `;
   }
+  /** Shortcut card into the saved collections. */
   renderLibraryCard(counts) {
     const rows = [
       {
@@ -808,9 +900,9 @@ class Home {
     `;
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Favorites card
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   favoritesCardInner() {
     const favorites = this.getFavSummary(this.ui.state);
     const total = favorites.songCount + favorites.albumCount + favorites.artistCount;
@@ -830,6 +922,7 @@ class Home {
     `;
   }
 
+  /** Favourites summary card. */
   renderFavoritesCard() {
     return `
       <article class="musicCard favoritesCard" data-card="favorites">
@@ -844,9 +937,10 @@ class Home {
     `;
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Main render
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  /** Compose the dashboard and schedule event binding. */
   render() {
     const state = this.ui.state;
     this.focusedGenre = null;
@@ -878,284 +972,308 @@ class Home {
     return html;
   }
 
-  // ----------------------------------------------
-  // Binding
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  // Events
+  // //////////////////////////////////////////////////////////////////////
+
+  /** Bind events once the rendered dashboard is actually in the DOM. */
   bindWhenReady(attempts = 0) {
     const root = document.querySelector('[data-page="home"].hp');
     if (root) this.bindEvents(root);
     else if (attempts < 60) setTimeout(() => this.bindWhenReady(attempts + 1), 50);
   }
+
+  /** The mounted home dashboard, if present. */
   getRoot() {
     return document.querySelector('[data-page="home"].hp');
   }
+
+  /**
+   * Bind delegated interaction handling for the dashboard: one click listener
+   * and one keydown listener cover every card action.
+   */
   bindEvents(root) {
-    if (!root.homeCardFocusBound) {
-      root.homeCardFocusBound = true;
-
-      root.addEventListener("click", (e) => this.handleCardFocus(e), true);
-
-      root.addEventListener("focusin", (e) => {
-        const grid = root.querySelector(".bentoGrid");
-        if (!grid) return;
-
-        const card = e.target.closest(".musicCard[data-card]");
-        if (!card || !grid.contains(card)) return;
-
-        grid.querySelectorAll(".musicCard.is-card-focused").forEach((c) => c.classList.remove("is-card-focused"));
-        card.classList.add("is-card-focused");
-        grid.classList.add("has-card-focus");
-      });
-
-      document.addEventListener(
-        "click",
-        (e) => {
-          if (!root.isConnected) return;
-          if (!root.contains(e.target)) this.clearCardFocus();
-        },
-        true
-      );
-    }
+    this._bindCardFocus(root);
 
     if (!root || root.homeDelegated) return;
     root.homeDelegated = true;
 
-    root.addEventListener("click", (e) => {
-      const ui = this.ui;
-      const state = ui.state;
-
-      if (this.focusedGenre && !e.target.closest(".genreTile[data-genre]")) {
-        this.clearGenreFocus();
-      }
-
-      const overlay = e.target.closest(".songArtworkOverlay");
-      if (overlay) {
-        const row = overlay.closest("[data-song-id]");
-        const song = row && state.getSongById(row.dataset.songId);
-        if (song) {
-          e.stopPropagation();
-          ui.audioPlayer.playSong(song, null, true, "home");
-        }
-        return;
-      }
-
-      const moreBtn = e.target.closest("[data-more-song]");
-      if (moreBtn) {
-        e.stopPropagation();
-        ui.contentEvents.showSongMenu(moreBtn.dataset.moreSong, e);
-        return;
-      }
-
-      const albumMore = e.target.closest("[data-album-more]");
-      if (albumMore) {
-        e.stopPropagation();
-        window.contextMenu?.show(e.clientX, e.clientY, {
-          artistId: albumMore.dataset.artistId,
-          albumId: albumMore.dataset.albumId,
-        });
-        return;
-      }
-
-      const artistPlay = e.target.closest("[data-artist-play]");
-      if (artistPlay) {
-        e.stopPropagation();
-        this.ui.libraryPage?.playArtist(artistPlay.dataset.artistPlay);
-        return;
-      }
-
-      const artistOpen = e.target.closest("[data-artist-open]");
-      if (artistOpen) {
-        e.stopPropagation();
-        this.ui.navigate("artist", artistOpen.dataset.artistOpen);
-        return;
-      }
-
-      const dRefresh = e.target.closest("[data-discover-refresh]");
-      if (dRefresh) {
-        e.stopPropagation();
-        this.discoverCache = null;
-        this.discoverIndex = 0;
-        this.rebuildDiscoverCard();
-        return;
-      }
-
-      const dPrev = e.target.closest("[data-discover-prev]");
-      if (dPrev) {
-        e.stopPropagation();
-        if (!dPrev.disabled) this.moveDiscover(-1);
-        return;
-      }
-
-      const dNext = e.target.closest("[data-discover-next]");
-      if (dNext) {
-        e.stopPropagation();
-        if (!dNext.disabled) this.moveDiscover(1);
-        return;
-      }
-
-      const dSong = e.target.closest(".discoverSong[data-song-id]");
-      if (dSong) {
-        e.stopPropagation();
-        const song = state.getSongById(dSong.dataset.songId);
-        if (song) ui.audioPlayer.playSong(song, null, true, "home");
-        return;
-      }
-
-      const genreTile = e.target.closest(".genreTile[data-genre]");
-      if (genreTile) {
-        e.stopPropagation();
-        const name = genreTile.dataset.genre;
-        if (this.focusedGenre !== name) {
-          this.focusedGenre = name;
-          this.syncGenreFocus();
-          return;
-        }
-        this.focusedGenre = null;
-        this.syncGenreFocus();
-        this.openGenre(name);
-        return;
-      }
-
-      const releaseMore = e.target.closest("[data-release-more]");
-      if (releaseMore) {
-        e.stopPropagation();
-        window.contextMenu?.show(e.clientX, e.clientY, {
-          artistId: releaseMore.dataset.artistId,
-          albumId: releaseMore.dataset.albumId,
-        });
-        return;
-      }
-
-      const plPlay = e.target.closest("[data-playlist-play]");
-      if (plPlay) {
-        e.stopPropagation();
-        const id = plPlay.dataset.playlistPlay;
-        const playlist = (state.playlists || []).find((p) => String(p.id) === String(id));
-        const songs = playlist
-          ? (playlist.songs || []).map((sid) => state.getSongById(sid)).filter(Boolean)
-          : [];
-        if (songs.length) ui.audioPlayer.playSong(songs[0], songs, true, "home");
-        return;
-      }
-
-      const plShuffle = e.target.closest("[data-playlist-shuffle]");
-      if (plShuffle) {
-        e.stopPropagation();
-        const id = plShuffle.dataset.playlistShuffle;
-        const playlist = (state.playlists || []).find((p) => String(p.id) === String(id));
-        const songs = playlist
-          ? (playlist.songs || []).map((sid) => state.getSongById(sid)).filter(Boolean)
-          : [];
-        const shuffled = this.shuffle(songs);
-        if (shuffled.length) ui.audioPlayer.playSong(shuffled[0], shuffled, true, "home");
-        return;
-      }
-
-      const plMore = e.target.closest("[data-playlist-more]");
-      if (plMore) {
-        e.stopPropagation();
-        const id = plMore.dataset.playlistMore;
-        if (typeof ui.openMoreMenu === "function") ui.openMoreMenu(e, "playlist", id);
-        else if (typeof ui.playlistsPage?.showMenu === "function") ui.playlistsPage.showMenu(e, id);
-        else if (window.contextMenu?.show) window.contextMenu.show(e.clientX, e.clientY, { playlistId: id });
-        return;
-      }
-
-      const playFeaturedBtn = e.target.closest('[data-action="play-featured"]');
-      if (playFeaturedBtn) {
-        e.stopPropagation();
-        this.playFeatured();
-        return;
-      }
-
-      const playAlbumBtn = e.target.closest("[data-play-album]");
-      if (playAlbumBtn) {
-        e.stopPropagation();
-        try {
-          const data = JSON.parse(playAlbumBtn.dataset.playAlbum);
-          Utils.albumQueue(data.artistId, data.albumId).then((queue) => {
-            if (queue.length) ui.audioPlayer.playSong(queue[0], queue, true, "album");
-          });
-        } catch {}
-        return;
-      }
-
-      const navBtn = e.target.closest("[data-nav], .cardAction[data-action], .rpHistoryChip[data-action]");
-      if (navBtn) {
-        e.stopPropagation();
-        const dest =
-          navBtn.dataset.nav ||
-          {
-            "view-recents": "library",
-            "view-releases": "library",
-            "view-most-played": "library",
-            "open-library": "library",
-            "view-favorites": "favorites",
-            "open-playlists": "playlists",
-          }[navBtn.dataset.action];
-        if (dest) ui.navigate(dest);
-        return;
-      }
-
-      const libItem = e.target.closest(".libraryItem[data-library], .mpRow[data-library]");
-      if (libItem) {
-        e.stopPropagation();
-        ui.navigate(libItem.dataset.library === "playlists" ? "playlists" : "library");
-        return;
-      }
-
-      if (e.target.closest(".favoriteContent")) {
-        e.stopPropagation();
-        ui.navigate("favorites");
-        return;
-      }
-
-      const collCard = e.target.closest(".collection-card[data-playlist-name]");
-      if (collCard) {
-        if (e.target.closest("button")) return;
-        e.stopPropagation();
-        collCard.classList.add("active");
-        const name = collCard.dataset.playlistName;
-        ui.navigate("playlists");
-        setTimeout(() => {
-          try {
-            ui.playlistsPage?.viewPlaylist?.(name);
-          } catch {}
-        }, 60);
-        return;
-      }
-
-      const row = e.target.closest(".song[data-song-id], .rankItem[data-song-id]");
-      if (row) {
-        if (e.target.closest("button")) return;
-        e.stopPropagation();
-        const song = state.getSongById(row.dataset.songId);
-        if (song) ui.audioPlayer.playSong(song, null, true, "home");
-        return;
-      }
-    });
-
-    root.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter" && e.key !== " ") return;
-
-      const collCard = e.target.closest(".collection-card[data-playlist-name]");
-      if (!collCard) return;
-      if (e.target.closest("button")) return;
-
-      e.preventDefault();
-      e.stopPropagation();
-
-      const name = collCard.dataset.playlistName;
-      this.ui.navigate("playlists");
-      setTimeout(() => {
-        try {
-          this.ui.playlistsPage?.viewPlaylist?.(name);
-        } catch {}
-      }, 60);
-    });
+    root.addEventListener("click", (e) => this._handleClick(e));
+    root.addEventListener("keydown", (e) => this._handleKeydown(e));
 
     this.bootstrap();
   }
+
+  /** Track the currently focused dashboard card. Bound once per dashboard. */
+  _bindCardFocus(root) {
+    if (!root || root.homeCardFocusBound) return;
+    root.homeCardFocusBound = true;
+
+    root.addEventListener("click", (e) => this.handleCardFocus(e), true);
+
+    root.addEventListener("focusin", (e) => {
+      const grid = root.querySelector(".bentoGrid");
+      if (!grid) return;
+
+      const card = e.target.closest(".musicCard[data-card]");
+      if (!card || !grid.contains(card)) return;
+
+      grid.querySelectorAll(".musicCard.is-card-focused").forEach((c) =>
+        c.classList.remove("is-card-focused")
+      );
+      card.classList.add("is-card-focused");
+      grid.classList.add("has-card-focus");
+    });
+
+    document.addEventListener(
+      "click",
+      (e) => {
+        if (!root.isConnected) return;
+        if (!root.contains(e.target)) this.clearCardFocus();
+      },
+      true
+    );
+  }
+
+  /** Handle every click that bubbles up from a dashboard card. */
+  _handleClick(e) {
+    const ui = this.ui;
+    const state = ui.state;
+
+    if (this.focusedGenre && !e.target.closest(".genreTile[data-genre]")) {
+      this.clearGenreFocus();
+    }
+
+    const overlay = e.target.closest(".songArtworkOverlay");
+    if (overlay) {
+      const row = overlay.closest("[data-song-id]");
+      const song = row && state.getSongById(row.dataset.songId);
+      if (song) {
+        e.stopPropagation();
+        ui.audioPlayer.playSong(song, null, true, "home");
+      }
+      return;
+    }
+
+    const moreBtn = e.target.closest("[data-more-song]");
+    if (moreBtn) {
+      e.stopPropagation();
+      ui.contentEvents.showSongMenu(moreBtn.dataset.moreSong, e);
+      return;
+    }
+
+    const albumMore = e.target.closest("[data-album-more]");
+    if (albumMore) {
+      e.stopPropagation();
+      window.contextMenu?.show(e.clientX, e.clientY, {
+        artistId: albumMore.dataset.artistId,
+        albumId: albumMore.dataset.albumId,
+      });
+      return;
+    }
+
+    const artistPlay = e.target.closest("[data-artist-play]");
+    if (artistPlay) {
+      e.stopPropagation();
+      this.ui.libraryPage?.playArtist(artistPlay.dataset.artistPlay);
+      return;
+    }
+
+    const artistOpen = e.target.closest("[data-artist-open]");
+    if (artistOpen) {
+      e.stopPropagation();
+      this.ui.navigate("artist", artistOpen.dataset.artistOpen);
+      return;
+    }
+
+    const dRefresh = e.target.closest("[data-discover-refresh]");
+    if (dRefresh) {
+      e.stopPropagation();
+      this.discoverCache = null;
+      this.discoverIndex = 0;
+      this.rebuildDiscoverCard();
+      return;
+    }
+
+    const dPrev = e.target.closest("[data-discover-prev]");
+    if (dPrev) {
+      e.stopPropagation();
+      if (!dPrev.disabled) this.moveDiscover(-1);
+      return;
+    }
+
+    const dNext = e.target.closest("[data-discover-next]");
+    if (dNext) {
+      e.stopPropagation();
+      if (!dNext.disabled) this.moveDiscover(1);
+      return;
+    }
+
+    const dSong = e.target.closest(".discoverSong[data-song-id]");
+    if (dSong) {
+      e.stopPropagation();
+      const song = state.getSongById(dSong.dataset.songId);
+      if (song) ui.audioPlayer.playSong(song, null, true, "home");
+      return;
+    }
+
+    const genreTile = e.target.closest(".genreTile[data-genre]");
+    if (genreTile) {
+      e.stopPropagation();
+      const name = genreTile.dataset.genre;
+      if (this.focusedGenre !== name) {
+        this.focusedGenre = name;
+        this.syncGenreFocus();
+        return;
+      }
+      this.focusedGenre = null;
+      this.syncGenreFocus();
+      this.openGenre(name);
+      return;
+    }
+
+    const releaseMore = e.target.closest("[data-release-more]");
+    if (releaseMore) {
+      e.stopPropagation();
+      window.contextMenu?.show(e.clientX, e.clientY, {
+        artistId: releaseMore.dataset.artistId,
+        albumId: releaseMore.dataset.albumId,
+      });
+      return;
+    }
+
+    const plPlay = e.target.closest("[data-playlist-play]");
+    if (plPlay) {
+      e.stopPropagation();
+      const songs = this._playlistSongs(plPlay.dataset.playlistPlay);
+      if (songs.length) ui.audioPlayer.playSong(songs[0], songs, true, "home");
+      return;
+    }
+
+    const plShuffle = e.target.closest("[data-playlist-shuffle]");
+    if (plShuffle) {
+      e.stopPropagation();
+      const songs = this.shuffle(this._playlistSongs(plShuffle.dataset.playlistShuffle));
+      if (songs.length) ui.audioPlayer.playSong(songs[0], songs, true, "home");
+      return;
+    }
+
+    const plMore = e.target.closest("[data-playlist-more]");
+    if (plMore) {
+      e.stopPropagation();
+      const id = plMore.dataset.playlistMore;
+      if (typeof ui.openMoreMenu === "function") ui.openMoreMenu(e, "playlist", id);
+      else if (typeof ui.playlistsPage?.showMenu === "function") ui.playlistsPage.showMenu(e, id);
+      else if (window.contextMenu?.show) window.contextMenu.show(e.clientX, e.clientY, { playlistId: id });
+      return;
+    }
+
+    const playFeaturedBtn = e.target.closest('[data-action="play-featured"]');
+    if (playFeaturedBtn) {
+      e.stopPropagation();
+      this.playFeatured();
+      return;
+    }
+
+    const playAlbumBtn = e.target.closest("[data-play-album]");
+    if (playAlbumBtn) {
+      e.stopPropagation();
+      try {
+        const data = JSON.parse(playAlbumBtn.dataset.playAlbum);
+        Utils.albumQueue(data.artistId, data.albumId).then((queue) => {
+          if (queue.length) ui.audioPlayer.playSong(queue[0], queue, true, "album");
+        });
+      } catch {}
+      return;
+    }
+
+    const navBtn = e.target.closest("[data-nav], .cardAction[data-action], .rpHistoryChip[data-action]");
+    if (navBtn) {
+      e.stopPropagation();
+      const dest =
+        navBtn.dataset.nav ||
+        {
+          "view-recents": "library",
+          "view-releases": "library",
+          "view-most-played": "library",
+          "open-library": "library",
+          "view-favorites": "favorites",
+          "open-playlists": "playlists",
+        }[navBtn.dataset.action];
+      if (dest) ui.navigate(dest);
+      return;
+    }
+
+    const libItem = e.target.closest(".libraryItem[data-library], .mpRow[data-library]");
+    if (libItem) {
+      e.stopPropagation();
+      ui.navigate(libItem.dataset.library === "playlists" ? "playlists" : "library");
+      return;
+    }
+
+    if (e.target.closest(".favoriteContent")) {
+      e.stopPropagation();
+      ui.navigate("favorites");
+      return;
+    }
+
+    const collCard = e.target.closest(".collection-card[data-playlist-name]");
+    if (collCard) {
+      if (e.target.closest("button")) return;
+      e.stopPropagation();
+      collCard.classList.add("active");
+      this._openCollection(collCard);
+      return;
+    }
+
+    const row = e.target.closest(".song[data-song-id], .rankItem[data-song-id]");
+    if (row) {
+      if (e.target.closest("button")) return;
+      e.stopPropagation();
+      const song = state.getSongById(row.dataset.songId);
+      if (song) ui.audioPlayer.playSong(song, null, true, "home");
+      return;
+    }
+  }
+
+  /** Keyboard equivalent for activatable cards (Enter / Space). */
+  _handleKeydown(e) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+
+    const collCard = e.target.closest(".collection-card[data-playlist-name]");
+    if (!collCard) return;
+    if (e.target.closest("button")) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    this._openCollection(collCard);
+  }
+
+  /** Songs of `id` resolved against the current player state. */
+  _playlistSongs(id) {
+    const state = this.ui.state;
+    const playlist = (state.playlists || []).find((p) => String(p.id) === String(id));
+    return playlist
+      ? (playlist.songs || []).map((sid) => state.getSongById(sid)).filter(Boolean)
+      : [];
+  }
+
+  /** Navigate to the playlists page and open the clicked collection. */
+  _openCollection(card) {
+    const name = card.dataset.playlistName;
+    this.ui.navigate("playlists");
+    setTimeout(() => {
+      try {
+        this.ui.playlistsPage?.viewPlaylist?.(name);
+      } catch {}
+    }, 60);
+  }
+
+  /** Escape a value for use inside a quoted attribute selector. */
+  _cssAttr(value) {
+    return String(value).replace(/"/g, '\\"');
+  }
+
   hydrateRow(row) {
     const songId = row.dataset.songId;
 
@@ -1172,23 +1290,24 @@ class Home {
     }
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Live updates
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  /** Patch dashboard cards whenever player or library state changes. */
   bindLiveUpdates() {
     if (Home.liveBound) return;
     Home.liveBound = true;
 
-    window.addEventListener("mybeats:recently-played", (e) => this.onRecentlyPlayed(e.detail?.song));
-    window.addEventListener("mybeats:playback-change", () => this.syncNowPlaying());
-    window.addEventListener("mybeats:favorites-changed", () => this.syncFavorites());
-    window.addEventListener("mybeats:play-counts", () => this.syncMostPlayed());
-    window.addEventListener("mybeats:library-changed", () => {
+    window.addEventListener(Events.RECENTLY_PLAYED, (e) => this.onRecentlyPlayed(e.detail?.song));
+    window.addEventListener(Events.PLAYBACK_CHANGED, () => this.syncNowPlaying());
+    window.addEventListener(Events.FAVORITES_CHANGED, () => this.syncFavorites());
+    window.addEventListener(Events.PLAY_COUNTS_CHANGED, () => this.syncMostPlayed());
+    window.addEventListener(Events.LIBRARY_CHANGED, () => {
       this.discoverCache = null;
       this.discoverIndex = 0;
       if (this.isActive()) this.rebuildDiscoverCard();
     });
-    window.addEventListener("mybeats:playlists-changed", () => {
+    window.addEventListener(Events.PLAYLISTS_CHANGED, () => {
       if (this.isActive()) this.syncCollections();
     });
   }
@@ -1196,6 +1315,7 @@ class Home {
     return this.ui.state.currentPage === "home" && !!this.getRoot();
   }
 
+  /** Prepend a newly played song, animate the shift and trim overflow. */
   onRecentlyPlayed(song) {
     if (!song || !this.isActive()) return;
 
@@ -1206,7 +1326,7 @@ class Home {
     list.querySelector(".hp-empty")?.remove();
     list.querySelector(".recentsEmpty")?.remove();
 
-    const sel = `.song[data-song-id="${String(resolved.id).replace(/"/g, '\\"')}"]`;
+    const sel = `.song[data-song-id="${this._cssAttr(resolved.id)}"]`;
     const existing = list.querySelector(sel);
     const kids = [...list.querySelectorAll(".song")];
     const tops = new Map(kids.map((k) => [k, k.getBoundingClientRect().top]));
@@ -1253,6 +1373,7 @@ class Home {
       setTimeout(() => row.remove(), 400);
     });
   }
+  /** Mark the current song across every dashboard list. */
   syncNowPlaying() {
     if (!this.isActive()) return;
     const root = this.getRoot();
@@ -1264,11 +1385,12 @@ class Home {
 
     if (id == null) return;
 
-    const sel = `[data-song-id="${String(id).replace(/"/g, '\\"')}"]`;
+    const sel = `[data-song-id="${this._cssAttr(id)}"]`;
     root
       .querySelectorAll(`.song${sel}, .rankItem${sel}, .discoverSong${sel}`)
       .forEach((el) => el.classList.add("is-playing"));
   }
+  /** Re-render the favourites card in place. */
   syncFavorites() {
     if (!this.isActive()) return;
     const root = this.getRoot();
@@ -1280,6 +1402,7 @@ class Home {
     void card.offsetWidth;
     card.classList.add("hp-swap");
   }
+  /** Re-render the most played ranking in place. */
   syncMostPlayed() {
     if (!this.isActive()) return;
 
@@ -1297,9 +1420,10 @@ class Home {
     this.syncNowPlaying();
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Card focus
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  /** Toggle focus when a dashboard card is clicked. */
   handleCardFocus(e) {
     const root = this.getRoot();
     if (!root) return;
@@ -1322,6 +1446,7 @@ class Home {
     card.classList.add("is-card-focused");
     grid.classList.add("has-card-focus");
   }
+  /** Remove card focus from the dashboard. */
   clearCardFocus() {
     const root = this.getRoot();
     if (!root) return;
@@ -1333,5 +1458,3 @@ class Home {
     grid.querySelectorAll(".musicCard.is-card-focused").forEach((c) => c.classList.remove("is-card-focused"));
   }
 }
-
-window.Home = Home;

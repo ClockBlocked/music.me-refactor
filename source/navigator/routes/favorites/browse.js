@@ -1,11 +1,21 @@
-// /////////////////////////////////////////////////
-// Favorites Page
-// /////////////////////////////////////////////////
+/**
+ * navigator/routes/favorites/browse.js — Favorites route
+ * ---------------------------------------------------------------------------
+ * Renders the favorites page and its four tabs (songs, albums, artists,
+ * playlists). Tab content is loaded on demand from the music store.
+ *
+ *   Favorites
+ *     render()             Page shell with tab bar
+ *     tabContent(tab)      Load + render one tab
+ *     render*Cards(...)    Card markup per item type
+ *     bindWhenReady()      Attach after the shell is in the DOM
+ */
 class Favorites {
   constructor(ui) {
     this.ui = ui;
   }
 
+  /** Shared empty-state block for every tab. */
   emptyState(emoji, title, description) {
     return `
       <div class="emptyState animate-fadeInUp" style="text-align: center; padding: 4rem 0;">
@@ -16,6 +26,7 @@ class Favorites {
     `;
   }
 
+  /** Favorite songs, grouped by genre. */
   renderSongCards(songs) {
     if (!songs.length) return "";
 
@@ -46,7 +57,7 @@ class Favorites {
                     <span class="song-row-title">${song.title}</span>
                     <span class="song-row-artist">${song.artist}</span>
                   </div>
-                  <button class="heart ${this.ui.favorites.isSong(song.id) ? "favorited" : ""}" data-fav-song="${song.id}" onclick="event.stopPropagation();">${this.ui.likeStatus("song", this.ui.favorites.isSong(song.id), false, null)}</button>
+                  <button class="heart ${this.ui.favorites.isSong(song.id) ? StateClasses.FAVORITED : ""}" data-fav-song="${song.id}" onclick="event.stopPropagation();">${this.ui.likeStatus("song", this.ui.favorites.isSong(song.id), false, null)}</button>
                 </div>
               `
                 )
@@ -60,6 +71,7 @@ class Favorites {
     `;
   }
 
+  /** Album cards with play, shuffle and context-menu actions. */
   renderAlbumCards(albums) {
     return `
       <div class="ui-grid album-grid animate-fadeInUp">
@@ -84,6 +96,7 @@ class Favorites {
     `;
   }
 
+  /** Artist cards linking to the artist route. */
   renderArtistCards(artists) {
     return `
       <div class="ui-grid animate-fadeInUp">
@@ -103,6 +116,7 @@ class Favorites {
     `;
   }
 
+  /** Playlist cards with a four-cover mosaic. */
   renderPlaylistCards(playlists) {
     const state = this.ui.state;
 
@@ -133,6 +147,7 @@ class Favorites {
     `;
   }
 
+  /** Page shell; the active tab's content is injected asynchronously. */
   render() {
     const state = this.ui.state;
 
@@ -152,7 +167,7 @@ class Favorites {
           <nav class="tabs">${tabs
             .map(
               ({ key, label }) =>
-                `<button class="tab-btn ${key === state.favoritesTab ? "active" : ""}" data-tab="${key}" onclick="window.uiManager.refreshFavoritesContent('${key}')">${label}</button>`
+                `<button class="tab-btn ${key === state.favoritesTab ? StateClasses.ACTIVE : ""}" data-tab="${key}" onclick="window.uiManager.refreshFavoritesContent('${key}')">${label}</button>`
             )
             .join("")}</nav>
         </header>
@@ -161,6 +176,7 @@ class Favorites {
     `;
   }
 
+  /** Wait for the shell, then fill the active tab and bind its controls. */
   async bindWhenReady(attempts = 0) {
     const root = document.querySelector('[data-page="favorites"]');
     if (!root) {
@@ -173,6 +189,7 @@ class Favorites {
     this.ui.contentEvents.attachContentEvents();
   }
 
+  /** Load and render the requested favorites tab. */
   async tabContent(tab) {
     const state = this.ui.state;
 
@@ -227,5 +244,3 @@ class Favorites {
     return "";
   }
 }
-
-window.Favorites = Favorites;

@@ -778,12 +778,12 @@ pre {
 
     <audio id="global-audio" preload="none" crossorigin="anonymous"></audio>
 
-    <script src="https://clockblocked.github.io/music.me/pwa.js"></script>
+    <script src="./pwa.js"></script>
     <script>
       (async function bootstrap() {
         try {
           console.log('[bootstrap] fetching library.index.json');
-          const r = await fetch('https://clockblocked.github.io/music.me/library/library.index.json');
+          const r = await fetch('./library/library.index.json');
           if (!r.ok) throw new Error(`HTTP ${r.status} for library.index.json`);
           const data = await r.json();
           window.MusicStore = window.MusicStore || {};
@@ -791,7 +791,7 @@ pre {
           console.log('[bootstrap] index loaded:', window.MusicStore.index.length, 'artists');
 
           const s = document.createElement('script');
-          s.src = 'https://clockblocked.github.io/music.me/source/boot.js';
+          s.src = './source/boot.js';
           s.onerror = () => console.error('[bootstrap] boot.js failed to load');
           s.onload = () => console.log('[bootstrap] boot.js loaded');
           document.body.appendChild(s);
@@ -805,22 +805,37 @@ pre {
       })();
     </script>
 
-    <script src="https://clockblocked.github.io/music.me/source/jQuery.js"></script>
-    <script src="https://clockblocked.github.io/music.me/source/core.js"></script>
-    <script src="https://clockblocked.github.io/music.me/source/runtime.js"></script>
-    <script src="https://clockblocked.github.io/music.me/source/navigator.js"></script>
-    <script src="https://clockblocked.github.io/music.me/source/builder.js"></script>
-    <script src="https://clockblocked.github.io/music.me/source/navigator/routes/home.js"></script>
-<script src="https://clockblocked.github.io/music.me/source/navigator/routes/library/default.js"></script>
-<script src="https://clockblocked.github.io/music.me/source/navigator/routes/artist.js"></script>
-<script src="https://clockblocked.github.io/music.me/source/navigator/routes/favorites/browse.js"></script>
-<script src="https://clockblocked.github.io/music.me/source/navigator/routes/playlists/browse.js"></script>
-<script src="https://clockblocked.github.io/music.me/source/navigator/routes/playlists/create.js"></script>
-<script src="https://clockblocked.github.io/music.me/source/navigator/routes/playlists/edit.js"></script>
-<script src="https://clockblocked.github.io/music.me/source/navigator/routes/error.js"></script>
-    <script src="https://clockblocked.github.io/music.me/source/player.js"></script>
-    <script src="https://clockblocked.github.io/music.me/source/interactions.js"></script>
-    <script src="https://clockblocked.github.io/music.me/source/shell.js"></script>
+    <!-- Glossary: must load before every other source script. -->
+    <script src="./source/jQuery.js"></script>
+    <script src="./source/map.js"></script>
+
+    <!-- Core utilities -->
+    <script src="./source/core/utils.js"></script>
+    <script src="./source/core/prefs.js"></script>
+    <script src="./source/core/color.js"></script>
+    <script src="./source/core/search.js"></script>
+    <script src="./source/core/persistence.js"></script>
+    <script src="./source/core/progress.js"></script>
+
+    <!-- Application layers -->
+    <script src="./source/runtime.js"></script>
+    <script src="./source/navigator.js"></script>
+    <script src="./source/player.js"></script>
+    <script src="./source/interactions.js"></script>
+    <script src="./source/builder.js"></script>
+
+    <!-- Route renderers -->
+    <script src="./source/navigator/routes/home.js"></script>
+    <script src="./source/navigator/routes/library/default.js"></script>
+    <script src="./source/navigator/routes/artist.js"></script>
+    <script src="./source/navigator/routes/favorites/browse.js"></script>
+    <script src="./source/navigator/routes/playlists/browse.js"></script>
+    <script src="./source/navigator/routes/playlists/create.js"></script>
+    <script src="./source/navigator/routes/playlists/edit.js"></script>
+    <script src="./source/navigator/routes/error.js"></script>
+
+    <!-- Shell -->
+    <script src="./source/shell.js"></script>
   </section>
 
 <aside id="shell-rail" aria-label="Discovery and player">

@@ -1,4 +1,28 @@
+/**
+ * navigator.js — Loading indicators and client-side routing
+ * ---------------------------------------------------------------------------
+ * Contents:
+ *   Spinner       Reusable loading overlay for areas, pages and fullscreen
+ *   AppNavigator  History-based router: builds URLs, renders pages, and keeps
+ *                 the document title, nav state and breadcrumbs in sync
+ *
+ * All shared literals (routes, event names, element ids) come from map.js.
+ */
+
+// ////////////////////////////////////////////////////////////////////////
+// Spinner
+// ////////////////////////////////////////////////////////////////////////
+
+/**
+ * A dependency-free loading overlay.
+ *
+ * Types:
+ *   area        Absolute overlay inside a container element
+ *   page        Overlay covering the main content's parent
+ *   fullscreen  Fixed overlay covering the viewport
+ */
 class Spinner {
+  /** Default visual and timing options. */
   static defaults = {
     type: "area",
     container: null,
@@ -16,8 +40,9 @@ class Spinner {
   static registry = new Set();
   static _stylesInjected = false;
 
+  /** Inject the spinner stylesheet once per document. */
   static injectStyles() {
-    if (Spinner._stylesInjected || document.getElementById("mb-spinner-styles")) {
+    if (Spinner._stylesInjected || DOM.id(ElementIds.SPINNER_STYLES)) {
       Spinner._stylesInjected = true;
       return;
     }
@@ -70,6 +95,7 @@ class Spinner {
     Spinner._stylesInjected = true;
   }
 
+  /** @param {object} [options] Overrides for Spinner.defaults. */
   constructor(options = {}) {
     const o = { ...Spinner.defaults, ...options };
     this.type = o.type;
@@ -94,10 +120,11 @@ class Spinner {
     this._forcedFullscreen = false;
     this._addedStaticClass = false;
   }
+  /** Choose the element the overlay should be appended to. */
   resolveHost() {
     if (this.type === "fullscreen") return document.body;
     if (this.type === "page") {
-      const main = document.getElementById("main-content");
+      const main = DOM.id(ElementIds.MAIN_CONTENT);
       const parent = main?.parentElement;
       if (parent && parent !== document.body && parent !== document.documentElement) return parent;
       this._forcedFullscreen = true;
@@ -108,6 +135,7 @@ class Spinner {
     return host || document.body;
   }
 
+  /** Create the overlay lazily and append it to its host. */
   mount() {
     if (this.el && this.el.isConnected) return this.el;
     const host = this.resolveHost();
@@ -157,6 +185,7 @@ class Spinner {
     this.host = host;
     return overlay;
   }
+  /** Reveal the overlay, honouring `delay` and `autoHideAfter`. */
   show() {
     Spinner.registry.add(this);
     if (this._hideTimer) { clearTimeout(this._hideTimer); this._hideTimer = null; }
@@ -182,6 +211,7 @@ class Spinner {
     else reveal();
     return this;
   }
+  /** Conceal the overlay, honouring `minDuration`. */
   hide(options = {}) {
     const immediate = options.immediate === true;
     if (this._showTimer) { clearTimeout(this._showTimer); this._showTimer = null; }
@@ -205,6 +235,7 @@ class Spinner {
     return this;
   }
 
+  /** Remove the overlay from the document and forget it. */
   remove() {
     if (this._showTimer) { clearTimeout(this._showTimer); this._showTimer = null; }
     if (this._hideTimer) { clearTimeout(this._hideTimer); this._hideTimer = null; }
@@ -225,6 +256,7 @@ class Spinner {
   }
   destroy() { return this.remove(); }
 
+  /** Change the overlay's label, creating or removing it as needed. */
   setLabel(text) {
     this.label = text || "";
     if (!this.el) return this;
@@ -240,6 +272,7 @@ class Spinner {
     return this;
   }
 
+  /** Show one spinner per container and return a group handle. */
   static showIn(containers, options = {}) {
     const list = (Array.isArray(containers) ? containers : [containers])
       .filter(Boolean)
@@ -255,14 +288,29 @@ class Spinner {
     };
   }
 
+  /** Hide every spinner currently in the registry. */
   static hideAll(options) { [...Spinner.registry].forEach((s) => s.hide(options)); }
+  /** Remove every spinner currently in the registry. */
   static removeAll() { [...Spinner.registry].forEach((s) => s.remove()); Spinner.registry.clear(); }
+  /** Drop registry entries whose overlay is no longer in the document. */
   static pruneDetached() {
     [...Spinner.registry].forEach((s) => { if (s.el && !s.el.isConnected) s.remove(); });
   }
 }
 
+// ////////////////////////////////////////////////////////////////////////
+// AppNavigator
+// ////////////////////////////////////////////////////////////////////////
+
+/**
+ * Client-side router for the application shell.
+ *
+ * Owns URL construction, pushState/history sync, page state, document title,
+ * nav highlighting and breadcrumbs. Rendering itself is delegated to the UI
+ * manager (`ui.render()`).
+ */
 class AppNavigator {
+  /** Spinner options used while an album is swapped in place. */
   static ALBUM_SPINNER = {
     blur: 16,
     dim: 0.55,
@@ -282,66 +330,67 @@ class AppNavigator {
     this._breadcrumbHidden = false;
   }
 
+  // -----------------------------------------------------------------------
+  // Path building
+  // -----------------------------------------------------------------------
+
+  /** Build the URL for a page without mutating history. */
   pathFor(page, opts = {}) {
     switch (page) {
       case "home":
-        return "/home/";
+        return Routes.HOME;
 
       case "library":
         return this._libraryPath(opts);
 
       case "favorites": {
         const tab = opts.tab || this.state.favoritesTab || "songs";
-        return `/favorites/${tab}/`;
+        return Routes.favorites(tab);
       }
 
       case "playlists":
-        return "/playlists/";
+        return Routes.PLAYLISTS;
 
       case "playlist": {
         const id = opts.id || this.state.selectedPlaylistId;
-        return id ? `/playlist/${id}/` : "/playlists/";
+        return Routes.playlist(id);
       }
 
       case "editPlaylist": {
         const id = opts.id || this.state.editingPlaylistId;
-        return id ? `/playlist/${id}/edit/` : "/playlists/";
+        return Routes.editPlaylist(id);
       }
 
       case "createPlaylist":
-        return "/playlists/new/";
+        return Routes.CREATE_PLAYLIST;
 
-      case "artist": {
-        const artistId = opts.artistId;
-        if (!artistId) return "/home/";
-        const albumId = opts.albumId;
-        return albumId
-          ? `/artist/${artistId}/album/${albumId}/`
-          : `/artist/${artistId}/`;
-      }
+      case "artist":
+        return Routes.artist(opts.artistId, opts.albumId);
 
       default:
-        return "/home/";
+        return Routes.HOME;
     }
   }
 
+  /** Build a library URL from the current view, sort and filter. */
   _libraryPath(opts = {}) {
     const library = this.ui.libraryPage;
     const view = opts.view || library?.view || "overview";
     const sort = opts.sort || library?.sort || "recent";
     const filter = opts.filter || library?.filter || { type: "all", value: null, label: "" };
 
-    if (sort === "mostPlayed" && view === "albums") return "/library/top/albums/";
-    if (sort === "mostPlayed" && view === "artists") return "/library/top/artists/";
-    if (sort === "mostPlayed") return "/library/mostplayed/";
-    if (view === "artists" && filter.type === "all" && filter.value === null) return "/library/artists/all/";
-    if (view && view !== "overview") return `/library/${view}/`;
-    return "/library/";
+    if (sort === "mostPlayed" && view === "albums") return Routes.libraryMostPlayed("albums");
+    if (sort === "mostPlayed" && view === "artists") return Routes.libraryMostPlayed("artists");
+    if (sort === "mostPlayed") return Routes.libraryMostPlayed();
+    if (view === "artists" && filter.type === "all" && filter.value === null) {
+      return Routes.LIBRARY_ARTISTS_ALL;
+    }
+    return Routes.libraryView(view);
   }
 
-  // ----------------------------------------------
+  // -----------------------------------------------------------------------
   // Convenience navigators
-  // ----------------------------------------------
+  // -----------------------------------------------------------------------
   goHome()                    { return this.go("home"); }
   goLibrary(opts = {})        { return this.go("library", opts); }
   goFavorites(tab)            { return this.go("favorites", { tab }); }
@@ -351,6 +400,10 @@ class AppNavigator {
   goCreatePlaylist()          { return this.go("createPlaylist"); }
   goArtist(artistId, albumId) { return this.go("artist", { artistId, albumId }); }
 
+  /**
+   * Navigate to `page`.
+   * Artist → artist transitions swap albums in place instead of re-rendering.
+   */
   go(page, opts = {}) {
     if (
       page === "artist" &&
@@ -363,6 +416,11 @@ class AppNavigator {
     return this._commit(page, opts);
   }
 
+  // -----------------------------------------------------------------------
+  // Navigation
+  // -----------------------------------------------------------------------
+
+  /** Swap the album shown on the current artist page without a full render. */
   async switchAlbum(artistId, albumId) {
     const state = this.state;
     const ui = this.ui;
@@ -400,6 +458,7 @@ class AppNavigator {
     }, 60);
   }
 
+  /** Repaint the artist hero, song list and about panel for `album`. */
   _swapArtistSections(artist, album) {
     const ui = this.ui;
     const artistPage = ui.artistPage;
@@ -440,7 +499,10 @@ class AppNavigator {
       Utils.flowSwap(aboutEl, artistPage.aboutSection(artist, album));
       setTimeout(() => {
         aboutEl.querySelectorAll(".tab").forEach((btn) => {
-          btn.classList.toggle("active", IdUtils.norm(btn.dataset.albumId) === IdUtils.norm(album.id));
+          btn.classList.toggle(
+            StateClasses.ACTIVE,
+            IdUtils.norm(btn.dataset.albumId) === IdUtils.norm(album.id)
+          );
         });
       }, 180);
     }
@@ -456,42 +518,30 @@ class AppNavigator {
     }
 
     ui.contentEvents?.attachContentEvents?.();
-    window.dispatchEvent(new CustomEvent("mybeats:album-swapped", {
-      detail: { artistId: artist.id, albumId: album.id },
-    }));
+    window.dispatchEvent(
+      new CustomEvent(Events.ALBUM_SWAPPED, {
+        detail: { artistId: artist.id, albumId: album.id },
+      })
+    );
   }
 
+  /** Guarded transition used by callers that may fire twice. */
   _pageTransition(page, opts = {}) {
     if (this._navigating) return;
     return this._commit(page, opts);
   }
 
+  /**
+   * Apply a route: resolve entities, update state, push history, then render.
+   */
   async _commit(page, opts = {}) {
     const state = this.state;
     const ui = this.ui;
 
     if (state.isDrawerOpen) ui.closePlayerDrawer?.();
 
-    let artist = null;
-    let resolvedArtistId = opts.artistId || null;
-    if (resolvedArtistId) {
-      artist = state.getArtistById(resolvedArtistId);
-      if (!artist) {
-        artist = (window.MusicStore?.index || []).find(
-          (a) => String(a.artist) === String(resolvedArtistId)
-        );
-        if (artist) resolvedArtistId = artist.id;
-      }
-    }
-
-    let album = null;
-    let resolvedAlbumId = opts.albumId || null;
-    if (resolvedAlbumId) {
-      album = state.getAlbumById(resolvedAlbumId);
-      if (album && artist && String(album.artistId) !== String(resolvedArtistId)) {
-        album = null;
-      }
-    }
+    const { artist, resolvedArtistId, album, resolvedAlbumId } =
+      this._resolveRouteTargets(opts);
 
     if (state.currentPage === "createPlaylist" && page !== "createPlaylist") {
       state.draftPlaylist = null;
@@ -536,6 +586,42 @@ class AppNavigator {
     ui.render();
   }
 
+  /**
+   * Resolve the artist and album referenced by a navigation request.
+   * Falls back to the library index when the artist is not cached.
+   */
+  _resolveRouteTargets(opts = {}) {
+    const state = this.state;
+
+    let artist = null;
+    let resolvedArtistId = opts.artistId || null;
+    if (resolvedArtistId) {
+      artist = state.getArtistById(resolvedArtistId);
+      if (!artist) {
+        artist = (window.MusicStore?.index || []).find(
+          (candidate) => String(candidate.artist) === String(resolvedArtistId)
+        );
+        if (artist) resolvedArtistId = artist.id;
+      }
+    }
+
+    let album = null;
+    let resolvedAlbumId = opts.albumId || null;
+    if (resolvedAlbumId) {
+      album = state.getAlbumById(resolvedAlbumId);
+      if (album && artist && String(album.artistId) !== String(resolvedArtistId)) {
+        album = null;
+      }
+    }
+
+    return { artist, resolvedArtistId, album, resolvedAlbumId };
+  }
+
+  // -----------------------------------------------------------------------
+  // History
+  // -----------------------------------------------------------------------
+
+  /** Strip trailing slashes so two paths can be compared. */
   _normalize(path) {
     if (!path) return "/";
     const stripped = path.replace(/\/+$/, "");
@@ -550,6 +636,7 @@ class AppNavigator {
     history.pushState(stateObj, "", url);
   }
 
+  /** Rebuild application state from the current URL (back/forward, deep links). */
   async syncFromUrl() {
     const parts = window.location.pathname.split("/").filter((p) => p);
     const params = new URLSearchParams(window.location.search);
@@ -616,6 +703,7 @@ class AppNavigator {
     this.ui.render();
   }
 
+  /** Parse `/playlist/:id` and `/playlist/:id/edit`. */
   _parsePlaylist(parts, deepLinkSong) {
     const state = this.state;
     if (!parts[1]) { state.currentPage = "404"; return; }
@@ -639,6 +727,7 @@ class AppNavigator {
     if (deepLinkSong) state.pendingDeepLinkSong = deepLinkSong;
   }
 
+  /** Load the artist (and optional album) referenced by `/artist/:id`. */
   async _parseArtist(parts, deepLinkSong) {
     const state = this.state;
     if (!parts[1]) { state.currentPage = "404"; return; }
@@ -661,6 +750,7 @@ class AppNavigator {
     if (deepLinkSong) state.pendingDeepLinkSong = deepLinkSong;
   }
 
+  /** Reset the library page state and apply a `/library/...` path. */
   _parseLibrary(parts) {
     const library = this.ui.libraryPage;
     if (!library) return;
@@ -717,6 +807,7 @@ class AppNavigator {
     }
   }
 
+  /** Apply a `/discover/...` path to the library page. */
   _parseDiscover(parts) {
     const library = this.ui.libraryPage;
     if (!library) return;
@@ -735,10 +826,16 @@ class AppNavigator {
     else if (a === "genres") library.view = "genres";
   }
 
+  /** Handler for the browser's back/forward buttons. */
   onPopState() {
     this.syncFromUrl();
   }
 
+  // -----------------------------------------------------------------------
+  // Page chrome (nav, title, breadcrumbs)
+  // -----------------------------------------------------------------------
+
+  /** Highlight the nav link that matches the current page. */
   updateActiveNav() {
     document.querySelectorAll("nav .link[data-nav]").forEach((link) => {
       const isPlaylistsArea =
@@ -746,10 +843,11 @@ class AppNavigator {
         this.state.currentPage === "editPlaylist" ||
         this.state.currentPage === "playlist";
       const target = isPlaylistsArea ? "playlists" : this.state.currentPage;
-      link.classList.toggle("active", link.dataset.nav === target);
+      link.classList.toggle(StateClasses.ACTIVE, link.dataset.nav === target);
     });
   }
 
+  /** Keep document.title in sync with the current route. */
   updateTitle() {
     const state = this.state;
     const page = state.currentPage;
@@ -778,8 +876,9 @@ class AppNavigator {
     document.title = titles[page] ?? "MyBeats";
   }
 
+  /** Re-render the breadcrumb trail, animating old items out first. */
   updateBreadcrumbs() {
-    const container = document.getElementById("breadcrumb-items");
+    const container = DOM.id(ElementIds.BREADCRUMB_ITEMS);
     if (!container) return;
 
     const crumbs = this.getBreadcrumbs();
@@ -793,6 +892,7 @@ class AppNavigator {
     }
   }
 
+  /** Replace the breadcrumb markup. */
   _renderCrumbs(container, crumbs) {
     if (!crumbs.length) {
       container.innerHTML = '<span class="item active">Home</span>';
@@ -811,6 +911,7 @@ class AppNavigator {
       .join("");
   }
 
+  /** Current breadcrumb segments for the active page. */
   getBreadcrumbs() {
     const crumbs = [];
     const state = this.state;
@@ -820,21 +921,7 @@ class AppNavigator {
     if (page === "home") {
       crumbs.push("Home");
     } else if (page === "library") {
-      crumbs.push("Library");
-      if (library) {
-        const view = library.view || "overview";
-        const sort = library.sort || "recent";
-        const filter = library.filter || { type: "all", value: null, label: "" };
-
-        if (sort === "mostPlayed" && view === "albums") crumbs.push("Top", "Albums");
-        else if (sort === "mostPlayed" && view === "artists") crumbs.push("Top", "Artists");
-        else if (sort === "mostPlayed") crumbs.push("Most Played");
-        else if (view && view !== "overview") {
-          crumbs.push(view.charAt(0).toUpperCase() + view.slice(1));
-          if (view === "artists" && filter.type === "all" && filter.value === null) crumbs.push("All");
-          else if (filter.type !== "all" && filter.label) crumbs.push(filter.label);
-        }
-      }
+      crumbs.push("Library", ...this._libraryCrumbs(library));
     } else if (page === "favorites") {
       const tab = state.favoritesTab || "songs";
       crumbs.push("Library", "Favorites", tab.charAt(0).toUpperCase() + tab.slice(1));
@@ -856,6 +943,31 @@ class AppNavigator {
     return crumbs;
   }
 
+  /** Breadcrumb segments for the current library view, sort and filter. */
+  _libraryCrumbs(library) {
+    const crumbs = [];
+    if (!library) return crumbs;
+
+    const view = library.view || "overview";
+    const sort = library.sort || "recent";
+    const filter = library.filter || { type: "all", value: null, label: "" };
+
+    if (sort === "mostPlayed" && view === "albums") crumbs.push("Top", "Albums");
+    else if (sort === "mostPlayed" && view === "artists") crumbs.push("Top", "Artists");
+    else if (sort === "mostPlayed") crumbs.push("Most Played");
+    else if (view && view !== "overview") {
+      crumbs.push(view.charAt(0).toUpperCase() + view.slice(1));
+      if (view === "artists" && filter.type === "all" && filter.value === null) {
+        crumbs.push("All");
+      } else if (filter.type !== "all" && filter.label) {
+        crumbs.push(filter.label);
+      }
+    }
+
+    return crumbs;
+  }
+
+  /** Show or hide the breadcrumb bar. */
   toggleBreadcrumb() {
     const nav = document.querySelector('[data-navbar="breadcrumbs"]');
     if (!nav) return;
@@ -863,6 +975,11 @@ class AppNavigator {
     nav.classList.toggle("hide", this._breadcrumbHidden);
   }
 
+  // -----------------------------------------------------------------------
+  // Convenience API
+  // -----------------------------------------------------------------------
+
+  /** Replace the current history entry with `page`'s URL. */
   setUrl(page, artistId, albumId) {
     this._push(this.pathFor(page, { artistId, albumId }));
   }
@@ -871,10 +988,8 @@ class AppNavigator {
   handlePopState()    { return this.onPopState(); }
   syncWithUrl()       { return this.syncFromUrl(); }
 
+  /** Navigate with positional ids (shorthand for `go`). */
   goTo(page, artistId, albumId) {
     return this.go(page, { artistId, albumId });
   }
 }
-
-window.Spinner = Spinner;
-window.AppNavigator = AppNavigator;

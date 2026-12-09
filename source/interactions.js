@@ -1,3 +1,34 @@
+/**
+ * interactions.js — Popups, favourites and playlists
+ * ---------------------------------------------------------------------------
+ * Contents
+ *   1. Popup system
+ *        PopupsManager   Registry, factories, keyboard/resize handling
+ *        PopupsBase      Shared lifecycle for every popup
+ *        PopupsModal     Dialog / modal surfaces
+ *        PopupsDropdown  Context menus
+ *        PopupsPopover   Anchored rich content
+ *        PopupsTooltip   Hover hints
+ *        PopupsToast     Transient notifications with undo
+ *   2. Favourites
+ *        HeartStore      Read/write favourites with optimistic overrides
+ *        HeartButton     A single heart control
+ *        HeartButtonManager  Binds hearts to rendered markup
+ *   3. Playlists
+ *        FavoritesPlaylistsManager  Favourite and playlist CRUD + dialogs
+ *
+ * Shared values live in map.js (Events, Icons, Config, StateClasses).
+ */
+
+// ////////////////////////////////////////////////////////////////////////
+// Popup system
+// ////////////////////////////////////////////////////////////////////////
+
+/**
+ * Owns every popup instance: registers open popups, closes them in order,
+ * routes Escape presses, repositions on resize, and exposes factories
+ * (`modal`, `dropdown`, `popover`, `tooltip`, `toast`).
+ */
 class PopupsManager {
   constructor({ ui = null, container = document.body } = {}) {
     this.ui = ui;
@@ -21,9 +52,9 @@ class PopupsManager {
     this.enableTooltips();
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Escaping helpers
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   static escapeText(text = "") {
     return Utils.esc(text);
   }
@@ -35,67 +66,23 @@ class PopupsManager {
       .replace(/'/g, "&#39;");
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Icon library
-  // ----------------------------------------------
+  // Shared icons come from map.js; popup-only icons are defined below.
+  // //////////////////////////////////////////////////////////////////////
   static get icons() {
     const svg = (attrs, content) => `<svg ${attrs}>${content}</svg>`;
 
     return {
-      close(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"`,
-          `<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>`
-        );
-      },
-      heart(size = 16, filled = false) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="${filled ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2"`,
-          `<path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>`
-        );
-      },
-      playlistAdd(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
-          `<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>`
-        );
-      },
-      link(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
-          `<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>`
-        );
-      },
-      checkBadge(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
-          `<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>`
-        );
-      },
-      user(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
-          `<circle cx="12" cy="8" r="4"/><path d="M5.3 18.3C6.8 16.5 9.2 15 12 15s5.2 1.5 6.7 3.3"/>`
-        );
-      },
-      album(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
-          `<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="12" cy="12" r="3"/>`
-        );
-      },
-      play(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 20 20" fill="currentColor"`,
-          `<path d="M6 3L16 10L6 17V3Z"/>`
-        );
-      },
-      eye(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
-          `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>`
-        );
-      },
+      close: Icons.general.close,
+      heart: Icons.general.heart,
+      playlistAdd: Icons.general.playlistAdd,
+      link: Icons.general.link,
+      checkBadge: Icons.general.checkBadge,
+      user: Icons.general.user,
+      album: Icons.general.album,
+      play: Icons.player.play,
+      eye: Icons.general.eye,
       undo(size = 16) {
         return svg(
           `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
@@ -108,12 +95,7 @@ class PopupsManager {
           `<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`
         );
       },
-      success(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
-          `<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>`
-        );
-      },
+      success: Icons.general.checkBadge,
       warning(size = 16) {
         return svg(
           `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
@@ -129,9 +111,10 @@ class PopupsManager {
     };
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Registration
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  /** Track an open popup so it can be closed or repositioned later. */
   register(popup) {
     if (this.destroyed) return;
     this.active.add(popup);
@@ -145,9 +128,10 @@ class PopupsManager {
     if (idx >= 0) this.stack.splice(idx, 1);
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Closing
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  /** Close every open popup of `type`, newest first. */
   closeType(type) {
     [...this.stack].reverse().forEach((popup) => {
       if (popup.type === type && popup.isOpen) popup.hide();
@@ -164,6 +148,7 @@ class PopupsManager {
     this.closeAll();
   }
 
+  /** Remove every popup and detach global listeners. */
   destroy() {
     this.cleanup();
     this.destroyed = true;
@@ -172,9 +157,9 @@ class PopupsManager {
     document.removeEventListener("mouseenter", this.tooltipEnterHandler, true);
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Keyboard / resize
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   onKeyDown(e) {
     if (e.key !== "Escape") return;
 
@@ -204,7 +189,7 @@ class PopupsManager {
   ensureToastContainer() {
     if (this.toastContainer) return this.toastContainer;
 
-    let el = document.getElementById("popups-toast-container");
+    let el = DOM.id(ElementIds.TOAST_CONTAINER);
     if (!el) {
       el = document.createElement("div");
       el.id = "popups-toast-container";
@@ -218,9 +203,9 @@ class PopupsManager {
     return el;
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Factories
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   modal(options) {
     const popup = new PopupsModal(this, options);
     popup.show();
@@ -315,9 +300,13 @@ class PopupsManager {
     target.addEventListener("mousedown", onLeave, { once: true });
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Toast
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  /**
+   * Show a transient notification and record it in the history panel.
+   * `options` accepts title, message, type, duration and onUndo.
+   */
   toast(options) {
     this.notificationHistory.unshift({
       id: Date.now() + Math.random(),
@@ -334,9 +323,9 @@ class PopupsManager {
     return popup;
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Notification panel
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   showNotificationPanel(anchorEl) {
     if (!anchorEl || !this.notificationHistory.length) return;
 
@@ -423,9 +412,10 @@ class PopupsManager {
     popover.el.style.top = `${rect.bottom + 8}px`;
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Song menu
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  /** Open the context menu for a song, positioned at the pointer event. */
   showSongMenu(songId, event) {
     const state = this.ui && this.ui.state;
     const song = state && typeof state.getSongById === "function" && state.getSongById(songId);
@@ -568,10 +558,10 @@ class PopupsManager {
       }
     };
 
-    window.addEventListener("mybeats:favorites-changed", onFavoritesChanged);
+    window.addEventListener(Events.FAVORITES_CHANGED, onFavoritesChanged);
 
     dropdown.beforeDestroy = () => {
-      window.removeEventListener("mybeats:favorites-changed", onFavoritesChanged);
+      window.removeEventListener(Events.FAVORITES_CHANGED, onFavoritesChanged);
     };
 
     updateFavoriteOption();
@@ -579,9 +569,10 @@ class PopupsManager {
     return dropdown;
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Artist popover
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  /** Open the artist preview card, loading the artist on demand. */
   async showArtistPopover(artistId, event) {
     const state = this.ui && this.ui.state;
     if (!state) return null;
@@ -648,6 +639,10 @@ class PopupsManager {
   }
 }
 
+/**
+ * Base class for every popup type. Handles the shared lifecycle:
+ * render into the manager's container, attach/detach listeners, and clean up.
+ */
 class PopupsBase {
   constructor(manager, options = {}) {
     this.manager = manager;
@@ -678,6 +673,10 @@ class PopupsBase {
     requestAnimationFrame(() => this.el.classList.add("popups-open"));
   }
 
+  /**
+   * Close the popup: fire `onClose`, play the exit transition, then destroy.
+   * Subclasses with their own exit animation override this.
+   */
   hide() {
     if (!this.isOpen || this.destroyed) return;
     this.isOpen = false;
@@ -694,6 +693,7 @@ class PopupsBase {
     setTimeout(() => this.destroy(), 220);
   }
 
+  /** Detach listeners and remove the popup element from the document. */
   destroy() {
     if (this.destroyed) return;
 
@@ -709,8 +709,21 @@ class PopupsBase {
 
   attachEvents() {}
   detachEvents() {}
+
+  /** Find a menu item by its action name (menus only define `groups`). */
+  findItem(action) {
+    const groups = Array.isArray(this.options.groups) ? this.options.groups : [];
+    for (const group of groups) {
+      if (!Array.isArray(group)) continue;
+      for (const item of group) {
+        if (String(item.action) === String(action)) return item;
+      }
+    }
+    return null;
+  }
 }
 
+/** Centered dialog surface with optional header, body and footer actions. */
 class PopupsModal extends PopupsBase {
   constructor(manager, options) {
     super(manager, options);
@@ -804,7 +817,12 @@ class PopupsModal extends PopupsBase {
   detachEvents() {
     if (this.el) {
       this.el.removeEventListener("mousedown", this.backdropMouseDown);
-      this.el.removeEventListener("click", this.onClick);
+      this.el.removeEventListener("click", this.onItemClick);
+    }
+
+    if (this.outsideClick) {
+      document.removeEventListener("click", this.outsideClick);
+      this.outsideClick = null;
     }
   }
 
@@ -818,18 +836,9 @@ class PopupsModal extends PopupsBase {
     setTimeout(() => inner.classList.remove("popups-bounce"), 300);
   }
 
-  findItem(action) {
-    const groups = Array.isArray(this.options.groups) ? this.options.groups : [];
-    for (const group of groups) {
-      if (!Array.isArray(group)) continue;
-      for (const item of group) {
-        if (String(item.action) === String(action)) return item;
-      }
-    }
-    return null;
-  }
 }
 
+/** Context menu positioned at a pointer or anchor rectangle. */
 class PopupsDropdown extends PopupsBase {
   constructor(manager, options) {
     super(manager, options);
@@ -946,19 +955,9 @@ class PopupsDropdown extends PopupsBase {
       this.outsideClick = null;
     }
   }
-
-  findItem(action) {
-    const groups = Array.isArray(this.options.groups) ? this.options.groups : [];
-    for (const group of groups) {
-      if (!Array.isArray(group)) continue;
-      for (const item of group) {
-        if (String(item.action) === String(action)) return item;
-      }
-    }
-    return null;
-  }
 }
 
+/** Anchored panel used for artist cards and notification history. */
 class PopupsPopover extends PopupsBase {
   constructor(manager, options) {
     super(manager, options);
@@ -1054,6 +1053,7 @@ class PopupsPopover extends PopupsBase {
   }
 }
 
+/** Small hover hint anchored to a target element. */
 class PopupsTooltip extends PopupsBase {
   constructor(manager, options) {
     super(manager, options);
@@ -1109,6 +1109,7 @@ class PopupsTooltip extends PopupsBase {
   }
 }
 
+/** Transient notification with progress, pause-on-hover and drag-to-dismiss. */
 class PopupsToast extends PopupsBase {
   constructor(manager, options) {
     super(manager, options);
@@ -1311,6 +1312,14 @@ class PopupsToast extends PopupsBase {
   }
 }
 
+// ////////////////////////////////////////////////////////////////////////
+// Favourites
+// ////////////////////////////////////////////////////////////////////////
+
+/**
+ * Thin adapter over the favourites store. Optimistic overrides keep a heart
+ * responsive while an async toggle settles, and roll back on failure.
+ */
 class HeartStore {
   constructor(favoritesPlaylists, state) {
     this.fav = favoritesPlaylists;
@@ -1322,6 +1331,7 @@ class HeartStore {
     return `${type}:${id}`;
   }
 
+  /** True when `type:id` is a favourite (optimistic override wins). */
   is(type, id) {
     const override = this.localOverrides.get(this.makeKey(type, id));
     if (override !== undefined) return override;
@@ -1344,6 +1354,7 @@ class HeartStore {
     this.localOverrides.delete(this.makeKey(type, id));
   }
 
+  /** Toggle a favourite through the store, awaiting async persistence. */
   async set(type, id, value) {
     if (this.is(type, id) === value) return;
     this.clearOverride(type, id);
@@ -1368,6 +1379,7 @@ class HeartStore {
   }
 }
 
+/** One bound heart control: hover feedback, confirmation phase, error state. */
 class HeartButton {
   constructor(el, type, id, manager) {
     this.el = el;
@@ -1420,13 +1432,17 @@ class HeartButton {
     this.el.innerHTML = this.getIcon();
 
     const liked = this.liked;
-    this.el.classList.toggle("favorited", liked);
-    this.el.classList.toggle("is-favorite", liked);
+    this.el.classList.toggle(StateClasses.FAVORITED, liked);
+    this.el.classList.toggle(StateClasses.IS_FAVORITE, liked);
     this.el.classList.toggle("heart-busy", this.phase !== null);
     this.el.setAttribute("aria-pressed", String(liked));
     this.el.setAttribute("title", liked ? "Remove from favorites" : "Add to favorites");
   }
 
+  /**
+   * Toggle the favourite. Adding enters a short confirmation phase; a failed
+   * write restores the previous state and shows the error phase.
+   */
   async handleClick(e) {
     e.stopPropagation();
     e.preventDefault();
@@ -1482,12 +1498,16 @@ class HeartButton {
   }
 }
 
+/**
+ * Binds heart markup to the favourites store and keeps every instance in
+ * sync, including markup added later by page renders (MutationObserver).
+ */
 class HeartButtonManager {
   constructor(favoritesPlaylists, state) {
     this.store = new HeartStore(favoritesPlaylists, state);
     this.instances = new Map();
 
-    window.addEventListener("mybeats:favorites-changed", (e) => {
+    window.addEventListener(Events.FAVORITES_CHANGED, (e) => {
       const { type, id } = e.detail || {};
       if (type && id != null) this.syncEntity(type, String(id));
       else this.syncAll();
@@ -1570,7 +1590,7 @@ class HeartButtonManager {
 
   notify(type, id) {
     window.dispatchEvent(
-      new CustomEvent("mybeats:favorites-changed", { detail: { type, id: String(id) } })
+      new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type, id: String(id) } })
     );
   }
 
@@ -1586,12 +1606,21 @@ class HeartButtonManager {
     this.instances.clear();
   }
 
+  /** Set a favourite and broadcast the change to every heart. */
   async set(type, id, value) {
     await this.store.set(type, id, value);
     this.notify(type, id);
   }
 }
 
+// ////////////////////////////////////////////////////////////////////////
+// Playlists
+// ////////////////////////////////////////////////////////////////////////
+
+/**
+ * Persisted favourites (songs, artists, albums, playlists) plus playlist
+ * CRUD, dialogs and the playlist picker used by the song menu.
+ */
 class FavoritesPlaylistsManager {
   constructor(state) {
     this.state = state;
@@ -1616,9 +1645,10 @@ class FavoritesPlaylistsManager {
     });
   }
 
-  // ----------------------------------------------
-  // Songs
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  // Favourite songs
+  // //////////////////////////////////////////////////////////////////////
+  /** Favourite songs — the session state is the source of truth. */
   isSong(id) {
     return this.state.favoriteSongs.some((sid) => String(sid) === String(id));
   }
@@ -1659,13 +1689,14 @@ class FavoritesPlaylistsManager {
     this.state.persist();
     if (this.state.isDrawerOpen) this.ui?.updateFullPlayer();
     window.dispatchEvent(
-      new CustomEvent("mybeats:favorites-changed", { detail: { type: "song", id } })
+      new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type: "song", id } })
     );
   }
 
-  // ----------------------------------------------
-  // Artists
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  // Favourite artists
+  // //////////////////////////////////////////////////////////////////////
+  /** Favourite artists. */
   isArtist(id) {
     return this.state.favoriteArtists.some((aid) => String(aid) === String(id));
   }
@@ -1705,14 +1736,15 @@ class FavoritesPlaylistsManager {
 
     this.state.persist();
     window.dispatchEvent(
-      new CustomEvent("mybeats:favorites-changed", { detail: { type: "artist", id: sid } })
+      new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type: "artist", id: sid } })
     );
     this.ui?.render();
   }
 
-  // ----------------------------------------------
-  // Albums
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  // Favourite albums
+  // //////////////////////////////////////////////////////////////////////
+  /** Favourite albums. */
   isAlbum(id) {
     return this.state.favoriteAlbums.some((aid) => String(aid) === String(id));
   }
@@ -1755,13 +1787,14 @@ class FavoritesPlaylistsManager {
     this.state.persist();
     if (this.state.isDrawerOpen) this.ui?.updateFullPlayer();
     window.dispatchEvent(
-      new CustomEvent("mybeats:favorites-changed", { detail: { type: "album", id: sid } })
+      new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type: "album", id: sid } })
     );
   }
 
-  // ----------------------------------------------
-  // Playlists - favorites
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  // Favourite playlists
+  // //////////////////////////////////////////////////////////////////////
+  /** Favourite playlists. */
   isPlaylist(id) {
     return (this.state.favoritePlaylists || []).some((pid) => String(pid) === String(id));
   }
@@ -1802,13 +1835,13 @@ class FavoritesPlaylistsManager {
 
     this.state.persist();
     window.dispatchEvent(
-      new CustomEvent("mybeats:favorites-changed", { detail: { type: "playlist", id: pid } })
+      new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type: "playlist", id: pid } })
     );
   }
 
-  // ----------------------------------------------
-  // Playlists - CRUD
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  // Playlist CRUD
+  // //////////////////////////////////////////////////////////////////////
   getPlaylist(id) {
     const sid = String(id);
     return this.state.playlists.find((p) => String(p.id) === sid);
@@ -1922,9 +1955,9 @@ class FavoritesPlaylistsManager {
     return true;
   }
 
-  // ----------------------------------------------
-  // Playlist UI helpers
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  // Playlist dialogs and previews
+  // //////////////////////////////////////////////////////////////////////
   openModal() {
     const popups = this.popups;
     if (!popups) return;
@@ -2118,7 +2151,7 @@ class FavoritesPlaylistsManager {
         { label: "Cancel", action: "cancel", type: "secondary" },
         { label: "Create", action: "create", type: "primary" },
       ],
-      onAction: (action, popup) => {
+      onAction: (action) => {
         if (action !== "create") return;
 
         const name = nameInput.value.trim();
@@ -2131,7 +2164,6 @@ class FavoritesPlaylistsManager {
         this.createPlaylist({ name, description, tags: [...tags] });
         popups.toast({ type: "success", message: `Playlist "${name}" created` });
         this.ui?.render();
-        popup.hide();
       },
     });
 
@@ -2231,15 +2263,3 @@ class FavoritesPlaylistsManager {
     });
   }
 }
-
-window.PopupsManager = PopupsManager;
-window.PopupsBase = PopupsBase;
-window.PopupsModal = PopupsModal;
-window.PopupsDropdown = PopupsDropdown;
-window.PopupsPopover = PopupsPopover;
-window.PopupsTooltip = PopupsTooltip;
-window.PopupsToast = PopupsToast;
-window.HeartStore = HeartStore;
-window.HeartButton = HeartButton;
-window.HeartButtonManager = HeartButtonManager;
-window.FavoritesPlaylistsManager = FavoritesPlaylistsManager;
