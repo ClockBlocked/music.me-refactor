@@ -1,10 +1,3 @@
-/**
- * core/color.js — Album colour extraction
- * ---------------------------------------------------------------------------
- * Samples cover artwork on a canvas and derives a three-colour scheme
- * (primary / secondary / accent) used to tint the player.
- */
-
 class ColorExtractor {
   constructor(options = {}) {
     this.cache = new Map();
@@ -25,7 +18,6 @@ class ColorExtractor {
     };
   }
 
-  /** Extract a colour scheme for `imageUrl` (cached per URL). */
   async extract(imageUrl) {
     if (!imageUrl) return { ...this.defaultColors };
     if (this.cache.has(imageUrl)) return this.cache.get(imageUrl);
@@ -42,7 +34,6 @@ class ColorExtractor {
     }
   }
 
-  /** Apply a scheme to the player's CSS custom properties. */
   applyPlayer(colors) {
     const root = document.documentElement;
 

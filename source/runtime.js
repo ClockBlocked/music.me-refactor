@@ -1,181 +1,152 @@
-/**
- * runtime.js — Application runtime
- * ---------------------------------------------------------------------------
- * Small, framework-free controllers shared by the UI layers. Everything here
- * talks to the page through the event bus and the audio player rather than
- * reaching into UI classes directly.
- *
- *   Bus                  Window event bus (subscribe / publish)
- *   Clickables           Namespaced jQuery click binding
- *   FavoritesController  Toggle favourites and sync their icons
- *   QueueController      Ordered playback queue
- *   PlaylistController   Playlist CRUD, ordering and playback
- *   Runtime              Wires the controllers and global shortcuts
- */
-
 (function (window, $) {
   "use strict";
 
-  /** Normalise any id-like value to a string. */
   const normalizeId = (value) => (value == null ? "" : String(value));
-
   const NS = ".mbRuntime";
 
-  // ////////////////////////////////////////////////////////////////////////
-  // Bus
-  // ////////////////////////////////////////////////////////////////////////
   const Bus = {
     listeners: new Map(),
 
-    /** Subscribe to a window event; returns an unsubscribe function. */
-    sub(event, fn) {
+    sub: (event, fn) => {
       if (typeof event !== "string" || typeof fn !== "function") return () => {};
 
-      let handlers = this.listeners.get(event);
+      let handlers = Bus.listeners.get(event);
+
       if (!handlers) {
         handlers = new Set();
-        this.listeners.set(event, handlers);
+        Bus.listeners.set(event, handlers);
       }
 
       if (handlers.has(fn)) return () => {};
 
       window.addEventListener(event, fn);
       handlers.add(fn);
-      return () => this.unsub(event, fn);
+
+      return () => Bus.unsub(event, fn);
     },
 
-    /** Remove a previously registered handler. */
-    unsub(event, fn) {
+    unsub: (event, fn) => {
       if (!event || typeof fn !== "function") return;
 
-      const handlers = this.listeners.get(event);
+      const handlers = Bus.listeners.get(event);
+
       if (handlers) {
         handlers.delete(fn);
-        if (!handlers.size) this.listeners.delete(event);
+        if (!handlers.size) Bus.listeners.delete(event);
       }
 
       window.removeEventListener(event, fn);
     },
 
-    /** Publish a window event with an optional detail payload. */
-    pub(event, detail) {
+    pub: (event, detail) => {
       if (!event) return;
+
       window.dispatchEvent(new CustomEvent(event, { detail }));
     },
   };
 
-  // ////////////////////////////////////////////////////////////////////////
-  // Clickables
-  // ////////////////////////////////////////////////////////////////////////
   const Clickables = {
     NS,
 
-    /** Bind `handler`, replacing any previous binding for the same key. */
-    on(el, event, key, handler) {
+    resolve: (el) => (el instanceof $ ? el : $(el)),
+
+    name: (event, key) => `${event}.${key}${NS}`,
+
+    on: (el, event, key, handler) => {
       if (!el) return;
-      const $el = el instanceof $ ? el : $(el);
-      const namespaced = `${event}.${key}${NS}`;
-      $el.off(namespaced).on(namespaced, handler);
+
+      const namespaced = Clickables.name(event, key);
+      Clickables.resolve(el).off(namespaced).on(namespaced, handler);
     },
 
-    off(el, event, key) {
+    off: (el, event, key) => {
       if (!el) return;
-      const $el = el instanceof $ ? el : $(el);
-      $el.off(`${event}.${key}${NS}`);
+
+      Clickables.resolve(el).off(Clickables.name(event, key));
     },
 
-    offKey(el, key) {
+    offKey: (el, key) => {
       if (!el) return;
-      const $el = el instanceof $ ? el : $(el);
-      $el.off(`.${key}${NS}`);
+
+      Clickables.resolve(el).off(`.${key}${NS}`);
     },
 
-    /** Remove every namespaced binding from the document and window. */
-    resetAll() {
+    resetAll: () => {
       $(document).off(NS);
       $(window).off(NS);
     },
   };
 
-  // ////////////////////////////////////////////////////////////////////////
-  // FavoritesController
-  // ////////////////////////////////////////////////////////////////////////
   class FavoritesController {
     constructor(store, state) {
       this.store = store || null;
       this.state = state || {};
     }
 
-    /** Whether `id` is currently a favourite of `type`. */
-    has(type, id) {
-      if (!this.store) return false;
-      const key = normalizeId(id);
+    lookup = {
+      song: "isSong",
+      artist: "isArtist",
+      album: "isAlbum",
+      playlist: "isPlaylist",
+    };
 
-      switch (type) {
-        case "song":
-          return this.store.isSong ? this.store.isSong(key) : false;
-        case "artist":
-          return this.store.isArtist ? this.store.isArtist(key) : false;
-        case "album":
-          return this.store.isAlbum ? this.store.isAlbum(key) : false;
-        case "playlist":
-          return this.store.isPlaylist ? this.store.isPlaylist(key) : false;
-        default:
-          return false;
-      }
-    }
+    favorites = {
+      has: (type, id) => {
+        if (!Object.hasOwn(this.lookup, type)) return false;
 
-    /** Toggle a favourite and broadcast the change. Returns success. */
-    toggle(type, id) {
-      if (!this.store) return false;
-      const key = normalizeId(id);
+        const check = this.store?.[this.lookup[type]];
 
-      switch (type) {
-        case "song": {
-          const song = this.state && this.state.getSongById ? this.state.getSongById(key) : null;
-          if (song) this.store.toggleSong(song);
-          break;
-        }
-        case "artist":
-          this.store.toggleArtist(key);
-          break;
-        case "album":
-          this.store.toggleAlbum(key);
-          break;
-        case "playlist":
-          this.store.togglePlaylist(key);
-          break;
-        default:
-          return false;
-      }
+        if (typeof check !== "function") return false;
 
-      Bus.pub(Events.FAVORITES_CHANGED, {
-        type,
-        id: key,
-        active: this.has(type, key),
-      });
+        return check.call(this.store, normalizeId(id));
+      },
 
-      return true;
-    }
+      toggle: (type, id) => {
+        if (!this.store || !Object.hasOwn(this.lookup, type)) return false;
 
-    /** Reflect a favourite's state on every matching heart icon. */
-    syncIcon(type, id, active) {
-      const value = normalizeId(id);
-      if (!value) return;
+        const key = normalizeId(id);
+        const toggles = {
+          song: () => {
+            const song = this.state?.getSongById?.(key) || null;
+            if (song) this.store.toggleSong(song);
+          },
+          artist: () => this.store.toggleArtist(key),
+          album: () => this.store.toggleAlbum(key),
+          playlist: () => this.store.togglePlaylist(key),
+        };
 
-      const selector = `[data-favorite-${type}="${$.escapeSelector(value)}"]`;
-      $(selector).each(function () {
-        const $node = $(this);
-        $node.toggleClass(StateClasses.FAVORITED, !!active);
-        $node.toggleClass(StateClasses.IS_FAVORITE, !!active);
-        $node.attr("aria-pressed", String(!!active));
-      });
-    }
+        toggles[type]();
+
+        Bus.pub(Events.FAVORITES_CHANGED, {
+          type,
+          id: key,
+          active: this.favorites.has(type, key),
+        });
+
+        return true;
+      },
+
+      syncIcon: (type, id, active) => {
+        const value = normalizeId(id);
+        if (!value) return;
+
+        const selector = `[data-favorite-${type}="${$.escapeSelector(value)}"]`;
+
+        $(selector).each(function () {
+          const $node = $(this);
+
+          $node.toggleClass(StateClasses.FAVORITED, !!active);
+          $node.toggleClass(StateClasses.IS_FAVORITE, !!active);
+          $node.attr("aria-pressed", String(!!active));
+        });
+      },
+    };
+
+    has(type, id) { return this.favorites.has(type, id); }
+    toggle(type, id) { return this.favorites.toggle(type, id); }
+    syncIcon(type, id, active) { return this.favorites.syncIcon(type, id, active); }
   }
 
-  // ////////////////////////////////////////////////////////////////////////
-  // QueueController
-  // ////////////////////////////////////////////////////////////////////////
   class QueueController {
     constructor(state, audioPlayer) {
       this.state = state || {};
@@ -184,374 +155,394 @@
         ? this.state.queueIndex
         : -1;
       this.audioPlayer = audioPlayer || { playSong() {} };
-      this._persistTimer = null;
     }
 
-    /** Debounced persistence through the state's own `persist()` hook. */
-    _schedulePersist() {
-      if (!this.state || typeof this.state.persist !== "function") return;
+    timers = {
+      persist: null,
 
-      clearTimeout(this._persistTimer);
-      this._persistTimer = setTimeout(() => {
-        this.state.persist();
-      }, 50);
-    }
+      schedule: () => {
+        if (typeof this.state?.persist !== "function") return;
 
-    /** Insert `song` at `position`, or append it when no position is given. */
-    add(song, position) {
-      if (!song) return;
+        clearTimeout(this.timers.persist);
+        this.timers.persist = setTimeout(() => {
+          this.state.persist();
+        }, 50);
+      },
+    };
 
-      if (position == null) this.state.queue.push(song);
-      else this.state.queue.splice(position, 0, song);
+    queue = {
+      add: (song, position) => {
+        if (!song) return;
 
-      this._schedulePersist();
-      Bus.pub(Events.QUEUE_CHANGED, { action: "add", song, position });
-    }
+        if (position == null) {
+          this.state.queue.push(song);
+        } else {
+          this.state.queue.splice(position, 0, song);
+        }
 
-    /** Remove and return the song at `index`. */
-    remove(index) {
-      if (index < 0 || index >= this.state.queue.length) return null;
+        this.timers.schedule();
+        Bus.pub(Events.QUEUE_CHANGED, { action: "add", song, position });
+      },
 
-      const removed = this.state.queue.splice(index, 1)[0];
-      if (index < this.state.queueIndex) this.state.queueIndex--;
+      remove: (index) => {
+        if (index < 0 || index >= this.state.queue.length) return null;
 
-      this._schedulePersist();
-      Bus.pub(Events.QUEUE_CHANGED, { action: "remove", index, song: removed });
-      return removed;
-    }
+        const [removed] = this.state.queue.splice(index, 1);
+        if (index < this.state.queueIndex) this.state.queueIndex--;
 
-    /** Clear the queue, keeping the song that is currently playing. */
-    clear() {
-      const current = this.state.queue[this.state.queueIndex] || this.state.currentSong;
-      this.state.queue = current ? [current] : [];
-      this.state.queueIndex = current ? 0 : -1;
+        this.timers.schedule();
+        Bus.pub(Events.QUEUE_CHANGED, { action: "remove", index, song: removed });
 
-      this._schedulePersist();
-      Bus.pub(Events.QUEUE_CHANGED, { action: "clear" });
-    }
+        return removed;
+      },
 
-    /** The next song, honouring repeat-all; null at the end of the queue. */
-    getNext() {
-      const queue = this.state.queue;
-      if (!queue.length) return null;
+      clear: () => {
+        const current = this.state.queue[this.state.queueIndex] || this.state.currentSong;
 
-      const next = this.state.queueIndex + 1;
-      if (next < queue.length) return queue[next];
-      if (this.state.repeatMode === "all") return queue[0];
-      return null;
-    }
+        this.state.queue = current ? [current] : [];
+        this.state.queueIndex = current ? 0 : -1;
 
-    /** Jump to a queue position and start playback. */
-    jumpTo(index) {
-      if (index < 0 || index >= this.state.queue.length) return;
+        this.timers.schedule();
+        Bus.pub(Events.QUEUE_CHANGED, { action: "clear" });
+      },
 
-      const song = this.state.queue[index];
-      this.state.queueIndex = index;
-      this.audioPlayer.playSong(song, this.state.queue, true, "queue");
-      Bus.pub(Events.QUEUE_CHANGED, { action: "jump", index, song });
-    }
+      next: () => {
+        const queue = this.state.queue;
+        if (!queue.length) return null;
+
+        const next = this.state.queueIndex + 1;
+
+        if (next < queue.length) return queue[next];
+        if (this.state.repeatMode === "all") return queue[0];
+
+        return null;
+      },
+
+      jump: (index) => {
+        if (index < 0 || index >= this.state.queue.length) return;
+
+        const song = this.state.queue[index];
+        this.state.queueIndex = index;
+        this.audioPlayer.playSong(song, this.state.queue, true, "queue");
+        Bus.pub(Events.QUEUE_CHANGED, { action: "jump", index, song });
+      },
+    };
+
+    add(song, position) { return this.queue.add(song, position); }
+    remove(index) { return this.queue.remove(index); }
+    clear() { return this.queue.clear(); }
+    getNext() { return this.queue.next(); }
+    jumpTo(index) { return this.queue.jump(index); }
   }
 
-  // ////////////////////////////////////////////////////////////////////////
-  // PlaylistController
-  // ////////////////////////////////////////////////////////////////////////
   class PlaylistController {
     constructor(state, audioPlayer) {
       this.state = state || {};
       this.state.playlists = Array.isArray(this.state.playlists) ? this.state.playlists : [];
       this.audioPlayer = audioPlayer || { playSong() {} };
-      this._persistTimer = null;
     }
 
-    _schedulePersist() {
-      if (!this.state || typeof this.state.persist !== "function") return;
+    timers = {
+      persist: null,
 
-      clearTimeout(this._persistTimer);
-      this._persistTimer = setTimeout(() => {
-        this.state.persist();
-      }, 50);
-    }
+      schedule: () => {
+        if (typeof this.state?.persist !== "function") return;
 
-    /** Prefer the popup toast system, falling back to the state toast. */
-    _toast(type, message) {
-      if (window.popups && window.popups.toast) {
-        window.popups.toast({ type, message });
-      } else if (window.state && window.state.showToast) {
-        window.state.showToast(message);
-      }
-    }
+        clearTimeout(this.timers.persist);
+        this.timers.persist = setTimeout(() => {
+          this.state.persist();
+        }, 50);
+      },
+    };
 
-    /** Find a playlist by id. */
-    get(id) {
-      const targetId = normalizeId(id);
-      return this.state.playlists.find(
-        (playlist) => normalizeId(playlist.id) === targetId
-      );
-    }
+    notify = {
+      toast: (type, message) => {
+        window.popups?.toast({ type, message });
+      },
+    };
 
-    /** Create a playlist. Returns the new record, or null if unnamed. */
-    create(opts = {}) {
-      const name = (opts.name || "").trim();
-      if (!name) {
-        this._toast("warning", "Please enter a playlist name");
-        return null;
-      }
+    find = {
+      byId: (id) => {
+        const target = normalizeId(id);
 
-      const playlist = {
-        id: `pl_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
-        name,
-        description: opts.description || "",
-        tags: Array.isArray(opts.tags) ? opts.tags : [],
-        songs: [],
-        created: new Date().toISOString(),
-      };
+        return this.state.playlists.find(
+          (playlist) => normalizeId(playlist.id) === target
+        );
+      },
 
-      this.state.playlists.push(playlist);
-      this._schedulePersist();
-      Bus.pub(Events.PLAYLISTS_CHANGED, { action: "create", playlist });
-      this._toast("success", `Created "${playlist.name}"`);
-      return playlist;
-    }
+      songs: (id) => {
+        const playlist = this.find.byId(id);
+        if (!playlist) return [];
 
-    /** Rename a playlist. Returns success. */
-    rename(id, name) {
-      const playlist = this.get(id);
-      const clean = (name || "").trim();
-      if (!playlist || !clean) return false;
+        return playlist.songs
+          .map((songId) => this.state.getSongById?.(songId) || null)
+          .filter(Boolean);
+      },
+    };
 
-      playlist.name = clean;
-      this._schedulePersist();
-      Bus.pub(Events.PLAYLISTS_CHANGED, { action: "rename", id, name: clean });
-      return true;
-    }
+    items = {
+      create: (options = {}) => {
+        const name = (options.name || "").trim();
 
-    /** Delete a playlist. Returns success. */
-    remove(id) {
-      const playlist = this.get(id);
-      if (!playlist) return false;
+        if (!name) {
+          this.notify.toast("warning", "Please enter a playlist name");
+          return null;
+        }
 
-      const name = playlist.name;
-      this.state.playlists = this.state.playlists.filter(
-        (candidate) => normalizeId(candidate.id) !== normalizeId(id)
-      );
+        const playlist = {
+          id: `pl_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+          name,
+          description: options.description || "",
+          tags: Array.isArray(options.tags) ? options.tags : [],
+          songs: [],
+          created: new Date().toISOString(),
+        };
 
-      this._schedulePersist();
-      Bus.pub(Events.PLAYLISTS_CHANGED, { action: "delete", id, name });
-      this._toast("info", `Deleted "${name}"`);
-      return true;
-    }
+        this.state.playlists.push(playlist);
+        this.timers.schedule();
+        Bus.pub(Events.PLAYLISTS_CHANGED, { action: "create", playlist });
+        this.notify.toast("success", `Created "${playlist.name}"`);
 
-    /** Append a song id, rejecting duplicates. Returns success. */
-    addSong(id, song) {
-      const playlist = this.get(id);
-      if (!playlist || !song) return false;
+        return playlist;
+      },
 
-      const songId = normalizeId(song.id);
-      const exists = playlist.songs.some((sid) => normalizeId(sid) === songId);
-      if (exists) {
-        this._toast("warning", `"${song.title}" is already in "${playlist.name}"`);
-        return false;
-      }
+      rename: (id, name) => {
+        const playlist = this.find.byId(id);
+        const clean = (name || "").trim();
 
-      playlist.songs.push(songId);
-      this._schedulePersist();
-      Bus.pub(Events.PLAYLISTS_CHANGED, { action: "song:add", id, songId });
-      this._toast("success", `Added "${song.title}" to "${playlist.name}"`);
-      return true;
-    }
+        if (!playlist || !clean) return false;
 
-    /** Remove a song id. Returns success. */
-    removeSong(id, songId) {
-      const playlist = this.get(id);
-      if (!playlist) return false;
+        playlist.name = clean;
+        this.timers.schedule();
+        Bus.pub(Events.PLAYLISTS_CHANGED, { action: "rename", id, name: clean });
 
-      const before = playlist.songs.length;
-      playlist.songs = playlist.songs.filter(
-        (sid) => normalizeId(sid) !== normalizeId(songId)
-      );
-      if (playlist.songs.length === before) return false;
+        return true;
+      },
 
-      this._schedulePersist();
-      Bus.pub(Events.PLAYLISTS_CHANGED, {
-        action: "song:remove",
-        id,
-        songId: normalizeId(songId),
-      });
-      return true;
-    }
+      remove: (id) => {
+        const playlist = this.find.byId(id);
+        if (!playlist) return false;
 
-    /** Replace the track order. Returns success. */
-    reorder(id, newOrder) {
-      const playlist = this.get(id);
-      if (!playlist || !Array.isArray(newOrder)) return false;
+        const name = playlist.name;
 
-      playlist.songs = newOrder.map(normalizeId);
-      this._schedulePersist();
-      Bus.pub(Events.PLAYLISTS_CHANGED, { action: "reorder", id });
-      return true;
-    }
+        this.state.playlists = this.state.playlists.filter(
+          (candidate) => normalizeId(candidate.id) !== normalizeId(id)
+        );
 
-    /** Resolve a playlist's song ids into song records. */
-    buildQueue(id) {
-      const playlist = this.get(id);
-      if (!playlist) return [];
+        this.timers.schedule();
+        Bus.pub(Events.PLAYLISTS_CHANGED, { action: "delete", id, name });
+        this.notify.toast("info", `Deleted "${name}"`);
 
-      return playlist.songs
-        .map((songId) =>
-          this.state.getSongById ? this.state.getSongById(songId) : null
-        )
-        .filter(Boolean);
-    }
+        return true;
+      },
 
-    /** Play a playlist, optionally shuffled. */
-    play(id, opts = {}) {
-      let queue = this.buildQueue(id);
-      if (!queue.length) {
-        this._toast("warning", "Playlist is empty");
-        return;
-      }
+      addSong: (id, song) => {
+        const playlist = this.find.byId(id);
+        if (!playlist || !song) return false;
 
-      if (opts.shuffle) queue = Utils.shuffle(queue);
-      this.audioPlayer.playSong(queue[0], queue, true, "playlist");
-      Bus.pub(Events.PLAYLISTS_CHANGED, { action: "play", id });
-    }
-  }
+        const songId = normalizeId(song.id);
+        const exists = playlist.songs.some((sid) => normalizeId(sid) === songId);
 
-  // ////////////////////////////////////////////////////////////////////////
-  // Runtime
-  // ////////////////////////////////////////////////////////////////////////
-  class Runtime {
-    constructor(opts = {}) {
-      this.state = opts.state || {};
-      this.audioPlayer = opts.audioPlayer || { playSong() {} };
-      this.clickables = Clickables;
-      this.favorites = new FavoritesController(opts.favoritesStore, this.state);
-      this.queue = new QueueController(this.state, this.audioPlayer);
-      this.playlists = new PlaylistController(this.state, this.audioPlayer);
+        if (exists) {
+          this.notify.toast("warning", `"${song.title}" is already in "${playlist.name}"`);
+          return false;
+        }
 
-      this._booted = false;
-      this._keyboardHandler = null;
-      this._documentHandler = null;
-      this._favoritesUnsub = null;
-    }
+        playlist.songs.push(songId);
+        this.timers.schedule();
+        Bus.pub(Events.PLAYLISTS_CHANGED, { action: "song:add", id, songId });
+        this.notify.toast("success", `Added "${song.title}" to "${playlist.name}"`);
 
-    /** Attach global keyboard, document and favourites listeners. */
-    boot() {
-      if (this._booted) return this;
-      this._booted = true;
+        return true;
+      },
 
-      this._bindKeyboard();
-      this._bindDocument();
-      this._bindFavoritesSync();
-      return this;
-    }
+      removeSong: (id, songId) => {
+        const playlist = this.find.byId(id);
+        if (!playlist) return false;
 
-    /** Re-attach the document listener after a DOM replacement. */
-    reinit() {
-      if (this._documentHandler) {
-        $(document).off("click.runtimeDoc", this._documentHandler);
-        this._documentHandler = null;
-      }
-      this._bindDocument();
-      return this;
-    }
+        const before = playlist.songs.length;
 
-    /** Remove every listener this runtime installed. */
-    destroy() {
-      if (this._keyboardHandler) {
-        $(window).off("keydown.runtimeKey", this._keyboardHandler);
-        this._keyboardHandler = null;
-      }
+        playlist.songs = playlist.songs.filter(
+          (sid) => normalizeId(sid) !== normalizeId(songId)
+        );
 
-      if (this._documentHandler) {
-        $(document).off("click.runtimeDoc", this._documentHandler);
-        this._documentHandler = null;
-      }
+        if (playlist.songs.length === before) return false;
 
-      if (this._favoritesUnsub) {
-        this._favoritesUnsub();
-        this._favoritesUnsub = null;
-      }
+        this.timers.schedule();
+        Bus.pub(Events.PLAYLISTS_CHANGED, {
+          action: "song:remove",
+          id,
+          songId: normalizeId(songId),
+        });
 
-      Clickables.resetAll();
-      this._booted = false;
-      return this;
-    }
+        return true;
+      },
 
-    /** Ctrl/Cmd+K opens search; Ctrl/Cmd+N opens the player drawer. */
-    _bindKeyboard() {
-      if (this._keyboardHandler) return;
+      reorder: (id, order) => {
+        const playlist = this.find.byId(id);
 
-      this._keyboardHandler = (event) => {
-        const target = event.target || null;
-        const tag = ((target && target.tagName) || "").toUpperCase();
-        if (tag === "INPUT" || tag === "TEXTAREA" || (target && target.isContentEditable)) {
+        if (!playlist || !Array.isArray(order)) return false;
+
+        playlist.songs = order.map(normalizeId);
+        this.timers.schedule();
+        Bus.pub(Events.PLAYLISTS_CHANGED, { action: "reorder", id });
+
+        return true;
+      },
+
+      play: (id, options = {}) => {
+        let queue = this.find.songs(id);
+
+        if (!queue.length) {
+          this.notify.toast("warning", "Playlist is empty");
           return;
         }
 
-        const mod = event.ctrlKey || event.metaKey;
-        if (!mod) return;
+        if (options.shuffle) queue = Utils.shuffle(queue);
 
-        if (event.code === "KeyK") {
-          event.preventDefault();
-          if (window.uiManager && window.uiManager.openSearch) window.uiManager.openSearch();
-        } else if (event.code === "KeyN") {
-          event.preventDefault();
-          if (window.uiManager && window.uiManager.openPlayerDrawer) {
-            window.uiManager.openPlayerDrawer();
-          }
-        }
-      };
+        this.audioPlayer.playSong(queue[0], queue, true, "playlist");
+        Bus.pub(Events.PLAYLISTS_CHANGED, { action: "play", id });
+      },
+    };
 
-      $(window).on("keydown.runtimeKey", this._keyboardHandler);
-    }
-
-    /** Close open dropdowns when the user clicks outside them. */
-    _bindDocument() {
-      if (this._documentHandler) return;
-
-      this._documentHandler = (event) => {
-        const target = event.target || null;
-        if (!target) return;
-
-        const dropdowns = document.querySelectorAll('[data-popup="dropdown"]');
-        for (let i = 0; i < dropdowns.length; i++) {
-          const dropdown = dropdowns[i];
-          if (dropdown === target || dropdown.contains(target)) continue;
-
-          if (window.popups && window.popups.closeType) {
-            window.popups.closeType("dropdown");
-          }
-          break;
-        }
-      };
-
-      $(document).on("click.runtimeDoc", this._documentHandler);
-    }
-
-    /** Keep heart icons in sync with favourite changes from anywhere. */
-    _bindFavoritesSync() {
-      if (this._favoritesUnsub) return;
-
-      this._favoritesUnsub = Bus.sub(Events.FAVORITES_CHANGED, (event) => {
-        const detail = event && event.detail ? event.detail : event;
-        const payload = detail && detail.detail ? detail.detail : detail;
-        if (payload && payload.type && payload.id != null) {
-          this.favorites.syncIcon(payload.type, payload.id, payload.active);
-        }
-      });
-    }
+    get(id) { return this.find.byId(id); }
+    create(options) { return this.items.create(options); }
+    rename(id, name) { return this.items.rename(id, name); }
+    remove(id) { return this.items.remove(id); }
+    addSong(id, song) { return this.items.addSong(id, song); }
+    removeSong(id, songId) { return this.items.removeSong(id, songId); }
+    reorder(id, order) { return this.items.reorder(id, order); }
+    buildQueue(id) { return this.find.songs(id); }
+    play(id, options) { return this.items.play(id, options); }
   }
 
-  // ////////////////////////////////////////////////////////////////////////
-  // Public API
-  // ////////////////////////////////////////////////////////////////////////
-  window.MyBeats = window.MyBeats || {};
+  class Runtime {
+    constructor(options = {}) {
+      this.state = options.state || {};
+      this.audioPlayer = options.audioPlayer || { playSong() {} };
+      this.clickables = Clickables;
+      this.favorites = new FavoritesController(options.favoritesStore, this.state);
+      this.queue = new QueueController(this.state, this.audioPlayer);
+      this.playlists = new PlaylistController(this.state, this.audioPlayer);
+    }
 
-  /** Create, remember and return the application runtime. */
-  window.MyBeats.createRuntime = function (opts) {
-    const runtime = new Runtime(opts);
-    window.MyBeats.runtime = runtime;
-    return runtime;
+    status = {
+      booted: false,
+      keyboard: null,
+      document: null,
+      unsubscribe: null,
+    };
+
+    bindings = {
+      keyboard: () => {
+        if (this.status.keyboard) return;
+
+        this.status.keyboard = (event) => {
+          const target = event.target || null;
+          const tag = (target?.tagName || "").toUpperCase();
+          const editing = tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable;
+
+          if (editing || !(event.ctrlKey || event.metaKey)) return;
+
+          if (event.code === "KeyK") {
+            event.preventDefault();
+            window.uiManager?.openSearch?.();
+          }
+
+          if (event.code === "KeyN") {
+            event.preventDefault();
+            window.uiManager?.openPlayerDrawer?.();
+          }
+        };
+
+        $(window).on("keydown.runtimeKey", this.status.keyboard);
+      },
+
+      document: () => {
+        if (this.status.document) return;
+
+        this.status.document = (event) => {
+          const target = event.target || null;
+          if (!target) return;
+
+          const dropdowns = Array.from(
+            document.querySelectorAll('[data-popup="dropdown"]')
+          );
+          const outside = dropdowns.find(
+            (dropdown) => dropdown !== target && !dropdown.contains(target)
+          );
+
+          if (outside) window.popups?.closeType("dropdown");
+        };
+
+        $(document).on("click.runtimeDoc", this.status.document);
+      },
+
+      favorites: () => {
+        if (this.status.unsubscribe) return;
+
+        this.status.unsubscribe = Bus.sub(Events.FAVORITES_CHANGED, (event) => {
+          const detail = event?.detail || event;
+          const payload = detail?.detail || detail;
+          if (!payload?.type || payload.id == null) return;
+
+          this.favorites.syncIcon(payload.type, payload.id, payload.active);
+        });
+      },
+    };
+
+    lifecycle = {
+      boot: () => {
+        if (this.status.booted) return this;
+
+        this.status.booted = true;
+        this.bindings.keyboard();
+        this.bindings.document();
+        this.bindings.favorites();
+
+        return this;
+      },
+
+      reinit: () => {
+        if (this.status.document) {
+          $(document).off("click.runtimeDoc", this.status.document);
+          this.status.document = null;
+        }
+
+        this.bindings.document();
+
+        return this;
+      },
+
+      destroy: () => {
+        if (this.status.keyboard) {
+          $(window).off("keydown.runtimeKey", this.status.keyboard);
+          this.status.keyboard = null;
+        }
+
+        if (this.status.document) {
+          $(document).off("click.runtimeDoc", this.status.document);
+          this.status.document = null;
+        }
+
+        if (this.status.unsubscribe) {
+          this.status.unsubscribe();
+          this.status.unsubscribe = null;
+        }
+
+        Clickables.resetAll();
+        this.status.booted = false;
+
+        return this;
+      },
+    };
+
+    boot() { return this.lifecycle.boot(); }
+    reinit() { return this.lifecycle.reinit(); }
+    destroy() { return this.lifecycle.destroy(); }
+  }
+
+  window.MyBeats = {
+    createRuntime: (options) => new Runtime(options),
   };
 })(window, jQuery);

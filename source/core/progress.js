@@ -1,9 +1,3 @@
-/**
- * core/progress.js — Top progress bar
- * ---------------------------------------------------------------------------
- * A dependency-free port of NProgress used while pages and fragments load.
- */
-
 class NProgress {
   static settings = {
     minimum: 0.08,
@@ -45,7 +39,6 @@ class NProgress {
     const speed = this.settings.speed;
     const ease = this.settings.easing;
 
-    // Force layout so the initial transform is applied before animation.
     progress.offsetWidth;
 
     this.queue(

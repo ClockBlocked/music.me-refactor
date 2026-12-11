@@ -1,601 +1,484 @@
-/**
- * interactions.js — Popups, favourites and playlists
- * ---------------------------------------------------------------------------
- * Contents
- *   1. Popup system
- *        PopupsManager   Registry, factories, keyboard/resize handling
- *        PopupsBase      Shared lifecycle for every popup
- *        PopupsModal     Dialog / modal surfaces
- *        PopupsDropdown  Context menus
- *        PopupsPopover   Anchored rich content
- *        PopupsTooltip   Hover hints
- *        PopupsToast     Transient notifications with undo
- *   2. Favourites
- *        HeartStore      Read/write favourites with optimistic overrides
- *        HeartButton     A single heart control
- *        HeartButtonManager  Binds hearts to rendered markup
- *   3. Playlists
- *        FavoritesPlaylistsManager  Favourite and playlist CRUD + dialogs
- *
- * Shared values live in map.js (Events, Icons, Config, StateClasses).
- */
+const svgIcon = (attributes, content) => `<svg ${attributes}>${content}</svg>`;
 
-// ////////////////////////////////////////////////////////////////////////
-// Popup system
-// ////////////////////////////////////////////////////////////////////////
-
-/**
- * Owns every popup instance: registers open popups, closes them in order,
- * routes Escape presses, repositions on resize, and exposes factories
- * (`modal`, `dropdown`, `popover`, `tooltip`, `toast`).
- */
 class PopupsManager {
+  static escape = {
+    text: (text = "") => Utils.esc(text),
+
+    attr: (text = "") =>
+      String(text)
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;"),
+  };
+
+  static icons = {
+    close: Icons.general.close,
+    heart: Icons.general.heart,
+    playlistAdd: Icons.general.playlistAdd,
+    link: Icons.general.link,
+    checkBadge: Icons.general.checkBadge,
+    user: Icons.general.user,
+    album: Icons.general.album,
+    play: Icons.player.play,
+    eye: Icons.general.eye,
+    success: Icons.general.checkBadge,
+
+    undo: (size = 16) =>
+      svgIcon(
+        `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
+        `<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>`
+      ),
+
+    info: (size = 16) =>
+      svgIcon(
+        `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
+        `<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`
+      ),
+
+    warning: (size = 16) =>
+      svgIcon(
+        `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
+        `<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>`
+      ),
+
+    error: (size = 16) =>
+      svgIcon(
+        `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
+        `<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>`
+      ),
+  };
+
   constructor({ ui = null, container = document.body } = {}) {
     this.ui = ui;
     this.container =
       typeof container === "string" ? document.querySelector(container) : container;
     if (!this.container) this.container = document.body;
 
-    this.active = new Set();
-    this.stack = [];
-
-    this.keyHandler = (e) => this.onKeyDown(e);
-    this.resizeHandler = () => this.repositionPopups();
-    this.tooltipEnterHandler = (e) => this.onTooltipEnter(e);
+    this.toastContainer = null;
 
     document.addEventListener("keydown", this.keyHandler, true);
     window.addEventListener("resize", this.resizeHandler);
 
-    this.ensureToastContainer();
-
-    this.notificationHistory = [];
-    this.enableTooltips();
+    this.toasts.ensure();
+    this.tooltips.enable();
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Escaping helpers
-  // //////////////////////////////////////////////////////////////////////
-  static escapeText(text = "") {
-    return Utils.esc(text);
-  }
+  active = new Set();
+  stack = [];
+  destroyed = false;
+  notificationHistory = [];
+  tooltipSelector = "[data-tooltip]";
 
-  static escapeAttr(text = "") {
-    return String(text)
-      .replace(/&/g, "&amp;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
+  keyHandler = (event) => this.onKeyDown(event);
+  resizeHandler = () => this.repositionPopups();
+  tooltipEnterHandler = (event) => this.onTooltipEnter(event);
 
-  // //////////////////////////////////////////////////////////////////////
-  // Icon library
-  // Shared icons come from map.js; popup-only icons are defined below.
-  // //////////////////////////////////////////////////////////////////////
-  static get icons() {
-    const svg = (attrs, content) => `<svg ${attrs}>${content}</svg>`;
+  registry = {
+    register: (popup) => {
+      if (this.destroyed) return;
+      this.active.add(popup);
+      this.stack.push(popup);
+    },
 
-    return {
-      close: Icons.general.close,
-      heart: Icons.general.heart,
-      playlistAdd: Icons.general.playlistAdd,
-      link: Icons.general.link,
-      checkBadge: Icons.general.checkBadge,
-      user: Icons.general.user,
-      album: Icons.general.album,
-      play: Icons.player.play,
-      eye: Icons.general.eye,
-      undo(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
-          `<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>`
-        );
-      },
-      info(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
-          `<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`
-        );
-      },
-      success: Icons.general.checkBadge,
-      warning(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
-          `<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>`
-        );
-      },
-      error(size = 16) {
-        return svg(
-          `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"`,
-          `<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>`
-        );
-      },
-    };
-  }
+    unregister: (popup) => {
+      if (this.destroyed) return;
+      this.active.delete(popup);
 
-  // //////////////////////////////////////////////////////////////////////
-  // Registration
-  // //////////////////////////////////////////////////////////////////////
-  /** Track an open popup so it can be closed or repositioned later. */
-  register(popup) {
-    if (this.destroyed) return;
-    this.active.add(popup);
-    this.stack.push(popup);
-  }
+      const index = this.stack.indexOf(popup);
+      if (index >= 0) this.stack.splice(index, 1);
+    },
 
-  unregister(popup) {
-    if (this.destroyed) return;
-    this.active.delete(popup);
-    const idx = this.stack.indexOf(popup);
-    if (idx >= 0) this.stack.splice(idx, 1);
-  }
+    closeType: (type) => {
+      [...this.stack].reverse().forEach((popup) => {
+        if (popup.type === type && popup.isOpen) popup.hide();
+      });
+    },
 
-  // //////////////////////////////////////////////////////////////////////
-  // Closing
-  // //////////////////////////////////////////////////////////////////////
-  /** Close every open popup of `type`, newest first. */
-  closeType(type) {
-    [...this.stack].reverse().forEach((popup) => {
-      if (popup.type === type && popup.isOpen) popup.hide();
-    });
-  }
+    closeAll: () => {
+      [...this.stack].reverse().forEach((popup) => {
+        if (popup.isOpen) popup.hide();
+      });
+    },
 
-  closeAll() {
-    [...this.stack].reverse().forEach((popup) => {
-      if (popup.isOpen) popup.hide();
-    });
-  }
+    reposition: () => {
+      this.active.forEach((popup) => {
+        if (popup.isOpen && typeof popup.reposition === "function") popup.reposition();
+      });
+    },
 
-  cleanup() {
-    this.closeAll();
-  }
+    escape: (event) => {
+      if (event.key !== "Escape") return;
 
-  /** Remove every popup and detach global listeners. */
-  destroy() {
-    this.cleanup();
-    this.destroyed = true;
-    document.removeEventListener("keydown", this.keyHandler, true);
-    window.removeEventListener("resize", this.resizeHandler);
-    document.removeEventListener("mouseenter", this.tooltipEnterHandler, true);
-  }
+      for (let index = this.stack.length - 1; index >= 0; index--) {
+        const popup = this.stack[index];
 
-  // //////////////////////////////////////////////////////////////////////
-  // Keyboard / resize
-  // //////////////////////////////////////////////////////////////////////
-  onKeyDown(e) {
-    if (e.key !== "Escape") return;
-
-    for (let i = this.stack.length - 1; i >= 0; i--) {
-      const popup = this.stack[i];
-      if (popup.isOpen && popup.type !== "toast" && popup.closable !== false) {
-        e.preventDefault();
-        e.stopPropagation();
-        popup.hide();
-        break;
+        if (popup.isOpen && popup.type !== "toast" && popup.closable !== false) {
+          event.preventDefault();
+          event.stopPropagation();
+          popup.hide();
+          break;
+        }
       }
-    }
-  }
+    },
+  };
 
-  repositionPopups() {
-    this.active.forEach((popup) => {
-      if (popup.isOpen && typeof popup.reposition === "function") popup.reposition();
-    });
-  }
+  tooltips = {
+    enable: (selector = "[data-tooltip]") => {
+      this.tooltipSelector = selector;
+      document.addEventListener("mouseenter", this.tooltipEnterHandler, true);
+    },
 
-  updateToastStack() {
-    if (!this.toastContainer) return;
-    const toasts = this.toastContainer.querySelectorAll(".popups-toast");
-    toasts.forEach((toast, idx) => toast.setAttribute("data-stack-idx", idx));
-  }
+    enter: (event) => {
+      const target = event.target.closest && event.target.closest(this.tooltipSelector);
+      if (!target || target.popupsTooltip) return;
 
-  ensureToastContainer() {
-    if (this.toastContainer) return this.toastContainer;
+      const text = target.dataset.tooltip;
+      if (!text || !text.trim()) return;
 
-    let el = DOM.id(ElementIds.TOAST_CONTAINER);
-    if (!el) {
-      el = document.createElement("div");
-      el.id = "popups-toast-container";
-      el.className = "popups-toast-container";
-      document.body.appendChild(el);
-    }
+      const tip = new PopupsTooltip(this, { target, text });
+      target.popupsTooltip = tip;
 
-    this.toastContainer = el;
-    el.addEventListener("mouseenter", () => el.classList.add("popups-stack-expanded"));
-    el.addEventListener("mouseleave", () => el.classList.remove("popups-stack-expanded"));
-    return el;
-  }
+      tip.enterTimer = setTimeout(() => {
+        tip.enterTimer = null;
+        tip.show();
+      }, 250);
 
-  // //////////////////////////////////////////////////////////////////////
-  // Factories
-  // //////////////////////////////////////////////////////////////////////
-  modal(options) {
-    const popup = new PopupsModal(this, options);
-    popup.show();
-    return popup;
-  }
+      const leave = () => {
+        clearTimeout(tip.enterTimer);
+        tip.enterTimer = null;
+        tip.hide();
+        target.removeEventListener("mouseleave", leave);
+        target.removeEventListener("mousedown", leave);
+        target.popupsTooltip = null;
+      };
 
-  dialog(options) {
-    const {
-      title = "",
-      message = "",
-      confirmLabel = "Confirm",
-      cancelLabel = "Cancel",
-      dangerous = false,
-      onConfirm,
-      onCancel,
-      size = "sm",
-    } = options;
+      target.addEventListener("mouseleave", leave, { once: true });
+      target.addEventListener("mousedown", leave, { once: true });
+    },
+  };
 
-    const popup = new PopupsModal(this, {
-      title,
-      size,
-      closable: false,
-      content: `<p class="popups-dialog-message">${PopupsManager.escapeText(message)}</p>`,
-      actions: [
-        { label: cancelLabel, action: "cancel", type: "secondary" },
-        { label: confirmLabel, action: "confirm", type: dangerous ? "danger" : "primary" },
-      ],
-      onAction: (action) => {
-        if (action === "confirm") onConfirm && onConfirm();
-        else onCancel && onCancel();
-      },
-      onClose: () => {
-        onCancel && onCancel();
-      },
-    });
+  toasts = {
+    ensure: () => {
+      if (this.toastContainer) return this.toastContainer;
 
-    popup.show();
-    return popup;
-  }
+      let el = DOM.id(ElementIds.TOAST_CONTAINER);
 
-  dropdown(options) {
-    const popup = new PopupsDropdown(this, options);
-    popup.show();
-    return popup;
-  }
+      if (!el) {
+        el = document.createElement("div");
+        el.id = "popups-toast-container";
+        el.className = "popups-toast-container";
+        document.body.appendChild(el);
+      }
 
-  popover(options) {
-    const popup = new PopupsPopover(this, options);
-    popup.show();
-    return popup;
-  }
+      this.toastContainer = el;
+      el.addEventListener("mouseenter", () => el.classList.add("popups-stack-expanded"));
+      el.addEventListener("mouseleave", () => el.classList.remove("popups-stack-expanded"));
 
-  tooltip(target, text) {
-    const options = target instanceof HTMLElement ? { target, text } : target;
-    const popup = new PopupsTooltip(this, options);
-    popup.show();
-    return popup;
-  }
+      return el;
+    },
 
-  enableTooltips(selector = "[data-tooltip]") {
-    this.tooltipSelector = selector;
-    document.addEventListener("mouseenter", this.tooltipEnterHandler, true);
-  }
+    restack: () => {
+      if (!this.toastContainer) return;
 
-  onTooltipEnter(e) {
-    const target = e.target.closest && e.target.closest(this.tooltipSelector);
-    if (!target || target.popupsTooltip) return;
+      this.toastContainer
+        .querySelectorAll(".popups-toast")
+        .forEach((toast, index) => toast.setAttribute("data-stack-idx", index));
+    },
 
-    const text = target.dataset.tooltip;
-    if (!text || !text.trim()) return;
+    push: (options) => {
+      this.notificationHistory.unshift({
+        id: Date.now() + Math.random(),
+        type: options.type || "info",
+        title: options.title || "",
+        message: options.message || "",
+        timestamp: new Date().toISOString(),
+      });
 
-    const tip = new PopupsTooltip(this, { target, text });
-    target.popupsTooltip = tip;
+      if (this.notificationHistory.length > 50) this.notificationHistory.length = 50;
 
-    tip.enterTimer = setTimeout(() => {
-      tip.enterTimer = null;
-      tip.show();
-    }, 250);
+      const popup = new PopupsToast(this, options);
+      popup.show();
 
-    const removeListeners = () => {
-      clearTimeout(tip.enterTimer);
-      tip.enterTimer = null;
-      tip.hide();
-      target.removeEventListener("mouseleave", onLeave);
-      target.removeEventListener("mousedown", onLeave);
-      target.popupsTooltip = null;
-    };
+      return popup;
+    },
+  };
 
-    const onLeave = () => removeListeners();
-
-    target.addEventListener("mouseleave", onLeave, { once: true });
-    target.addEventListener("mousedown", onLeave, { once: true });
-  }
-
-  // //////////////////////////////////////////////////////////////////////
-  // Toast
-  // //////////////////////////////////////////////////////////////////////
-  /**
-   * Show a transient notification and record it in the history panel.
-   * `options` accepts title, message, type, duration and onUndo.
-   */
-  toast(options) {
-    this.notificationHistory.unshift({
-      id: Date.now() + Math.random(),
-      type: options.type || "info",
-      title: options.title || "",
-      message: options.message || "",
-      timestamp: new Date().toISOString(),
-    });
-
-    if (this.notificationHistory.length > 50) this.notificationHistory.length = 50;
-
-    const popup = new PopupsToast(this, options);
-    popup.show();
-    return popup;
-  }
-
-  // //////////////////////////////////////////////////////////////////////
-  // Notification panel
-  // //////////////////////////////////////////////////////////////////////
-  showNotificationPanel(anchorEl) {
-    if (!anchorEl || !this.notificationHistory.length) return;
-
-    const pageSize = 8;
-    let currentOffset = 0;
-
-    const buildList = (notifications) => {
+  notices = {
+    list: (notifications) => {
       if (!notifications.length) {
         return `<div class="notifications-empty">No notifications yet</div>`;
       }
+
       return notifications
         .map(
-          (n) => `
-        <div class="notification-item notification-${n.type}">
-          <span class="notification-icon">${PopupsManager.icons[n.type] ? PopupsManager.icons[n.type](16) : PopupsManager.icons.info(16)}</span>
+          (notification) => `
+        <div class="notification-item notification-${notification.type}">
+          <span class="notification-icon">${PopupsManager.icons[notification.type] ? PopupsManager.icons[notification.type](16) : PopupsManager.icons.info(16)}</span>
           <div class="notification-content">
-            ${n.title ? `<div class="notification-title">${PopupsManager.escapeText(n.title)}</div>` : ""}
-            <div class="notification-message">${PopupsManager.escapeText(n.message)}</div>
+            ${notification.title ? `<div class="notification-title">${PopupsManager.escape.text(notification.title)}</div>` : ""}
+            <div class="notification-message">${PopupsManager.escape.text(notification.message)}</div>
           </div>
-          <div class="notification-time">${new Date(n.timestamp).toLocaleTimeString()}</div>
+          <div class="notification-time">${new Date(notification.timestamp).toLocaleTimeString()}</div>
         </div>
       `
         )
         .join("");
-    };
+    },
 
-    const initialSlice = this.notificationHistory.slice(0, pageSize);
-    const hasMore = this.notificationHistory.length > pageSize;
-
-    const renderContent = (notifications, showMore) => `
+    wrapper: (notifications, showMore) => `
       <div class="notifications-popover-wrapper">
         <div class="notifications-header"><h3>Notifications</h3></div>
-        <div class="notifications-list">${buildList(notifications)}</div>
+        <div class="notifications-list">${PopupsManager.notices.list(notifications)}</div>
         ${showMore ? `<div class="notifications-load-more"><button class="load-more-btn" data-action="load-more">Load earlier</button><div class="load-more-spinner" style="display:none;"><span class="spinner"></span>Loading…</div></div>` : ""}
       </div>
-    `;
+    `,
 
-    const popover = this.popover({
-      content: renderContent(initialSlice, hasMore),
-      persistentActions: ["load-more"],
-      onAction: (action) => {
-        if (action !== "load-more") return;
+    panel: (anchorEl) => {
+      if (!anchorEl || !this.notificationHistory.length) return;
 
-        const loadMoreBtn = popover.el.querySelector(".load-more-btn");
-        const spinner = popover.el.querySelector(".load-more-spinner");
+      const pageSize = 8;
+      let currentOffset = 0;
 
-        if (loadMoreBtn && spinner) {
+      const initialSlice = this.notificationHistory.slice(0, pageSize);
+      const hasMore = this.notificationHistory.length > pageSize;
+
+      const popover = this.views.popover({
+        content: PopupsManager.notices.wrapper(initialSlice, hasMore),
+        persistentActions: ["load-more"],
+        onAction: (action) => {
+          if (action !== "load-more") return;
+
+          const loadMoreBtn = popover.el.querySelector(".load-more-btn");
+          const spinner = popover.el.querySelector(".load-more-spinner");
+          if (!loadMoreBtn || !spinner) return;
+
           loadMoreBtn.style.display = "none";
           spinner.style.display = "flex";
 
           setTimeout(() => {
             currentOffset += pageSize;
+
             const allCurrent = this.notificationHistory.slice(0, currentOffset + pageSize);
             const stillHasMore = this.notificationHistory.length > currentOffset + pageSize;
 
             const listEl = popover.el.querySelector(".notifications-list");
-            if (listEl) listEl.innerHTML = buildList(allCurrent);
+            if (listEl) listEl.innerHTML = PopupsManager.notices.list(allCurrent);
 
             const loadMoreSection = popover.el.querySelector(".notifications-load-more");
-            if (loadMoreSection) {
-              if (stillHasMore) {
-                loadMoreSection.innerHTML = `<button class="load-more-btn" data-action="load-more">Load earlier</button><div class="load-more-spinner" style="display:none;"><span class="spinner"></span>Loading…</div>`;
-              } else {
-                loadMoreSection.remove();
-              }
+            if (!loadMoreSection) return;
+
+            if (stillHasMore) {
+              loadMoreSection.innerHTML = `<button class="load-more-btn" data-action="load-more">Load earlier</button><div class="load-more-spinner" style="display:none;"><span class="spinner"></span>Loading…</div>`;
+            } else {
+              loadMoreSection.remove();
             }
           }, 1500);
-        }
-      },
-    });
+        },
+      });
 
-    const rect = anchorEl.getBoundingClientRect();
-    const rootFontSize = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    const offsetLeft = 7 * rootFontSize;
-    let left = rect.left + rect.width / 2 - offsetLeft;
+      const rect = anchorEl.getBoundingClientRect();
+      const rootFontSize = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const offsetLeft = 7 * rootFontSize;
+      const popoverWidth = popover.el.offsetWidth;
 
-    const popoverWidth = popover.el.offsetWidth;
-    if (left + popoverWidth > window.innerWidth - 12) {
-      left = window.innerWidth - 12 - popoverWidth;
-    }
-    if (left < 12) left = 12;
+      let left = rect.left + rect.width / 2 - offsetLeft;
 
-    popover.el.style.left = `${left}px`;
-    popover.el.style.top = `${rect.bottom + 8}px`;
-  }
+      if (left + popoverWidth > window.innerWidth - 12) {
+        left = window.innerWidth - 12 - popoverWidth;
+      }
+      if (left < 12) left = 12;
 
-  // //////////////////////////////////////////////////////////////////////
-  // Song menu
-  // //////////////////////////////////////////////////////////////////////
-  /** Open the context menu for a song, positioned at the pointer event. */
-  showSongMenu(songId, event) {
-    const state = this.ui && this.ui.state;
-    const song = state && typeof state.getSongById === "function" && state.getSongById(songId);
-    if (!song) return null;
+      popover.el.style.left = `${left}px`;
+      popover.el.style.top = `${rect.bottom + 8}px`;
+    },
+  };
 
-    const getIsFav = () =>
-      Boolean(
-        this.ui &&
-          this.ui.favorites &&
-          typeof this.ui.favorites.isSong === "function" &&
-          this.ui.favorites.isSong(songId)
-      );
+  menus = {
+    song: (songId, event) => {
+      const state = this.ui && this.ui.state;
+      const song = state && typeof state.getSongById === "function" && state.getSongById(songId);
+      if (!song) return null;
 
-    const isFav = getIsFav();
+      const getIsFav = () =>
+        Boolean(
+          this.ui &&
+            this.ui.favorites &&
+            typeof this.ui.favorites.isSong === "function" &&
+            this.ui.favorites.isSong(songId)
+        );
 
-    const isCached =
-      window.offlineCache &&
-      typeof window.offlineCache.isCached === "function" &&
-      window.offlineCache.isCached(song);
+      const isFav = getIsFav();
 
-    const dataAttr = (data) => {
-      if (!data) return "";
-      return Object.entries(data)
-        .map(([key, value]) => `data-${key}="${PopupsManager.escapeAttr(value)}"`)
-        .join(" ");
-    };
+      const isCached =
+        window.offlineCache &&
+        typeof window.offlineCache.isCached === "function" &&
+        window.offlineCache.isCached(song);
 
-    const dropdown = this.dropdown({
-      triggerEvent: event,
-      header: {
-        title: song.title,
-        subtitle: song.artist || "",
-      },
+      const dataAttr = (data) => {
+        if (!data) return "";
 
-      persistentActions: ["add-fav"],
+        return Object.entries(data)
+          .map(([key, value]) => `data-${key}="${PopupsManager.escape.attr(value)}"`)
+          .join(" ");
+      };
 
-      groups: [
-        [
-          {
-            action: "add-fav",
-            label: isFav ? "Remove from Favorites" : "Add to Favorites",
-            iconHTML: PopupsManager.icons.heart(16, isFav),
-            style: isFav ? "color:rgb(var(--colorPink))" : "",
-          },
-          {
-            action: "add-playlist",
-            label: "Add to Playlist",
-            iconHTML: PopupsManager.icons.playlistAdd(16),
-          },
-        ],
-        [
-          {
-            action: "copy-link",
-            label: "Copy link",
-            iconHTML: PopupsManager.icons.link(16),
-          },
-          {
-            action: "offline-toggle",
-            label: isCached ? "Remove offline copy" : "Cache for offline",
-            iconHTML: PopupsManager.icons.checkBadge(16),
-          },
-        ],
-        [
-          {
-            action: "view-artist",
-            label: "View Artist",
-            iconHTML: PopupsManager.icons.user(16),
-            data: { artistId: song.artistId },
-          },
-          {
-            action: "view-album",
-            label: "View Album",
-            iconHTML: PopupsManager.icons.album(16),
-            data: {
-              artistId: song.artistId,
-              albumId: song.albumId,
+      const dropdown = this.views.dropdown({
+        triggerEvent: event,
+        header: {
+          title: song.title,
+          subtitle: song.artist || "",
+        },
+
+        persistentActions: ["add-fav"],
+
+        groups: [
+          [
+            {
+              action: "add-fav",
+              label: isFav ? "Remove from Favorites" : "Add to Favorites",
+              iconHTML: PopupsManager.icons.heart(16, isFav),
+              style: isFav ? "color:rgb(var(--colorPink))" : "",
             },
-          },
+            {
+              action: "add-playlist",
+              label: "Add to Playlist",
+              iconHTML: PopupsManager.icons.playlistAdd(16),
+            },
+          ],
+          [
+            {
+              action: "copy-link",
+              label: "Copy link",
+              iconHTML: PopupsManager.icons.link(16),
+            },
+            {
+              action: "offline-toggle",
+              label: isCached ? "Remove offline copy" : "Cache for offline",
+              iconHTML: PopupsManager.icons.checkBadge(16),
+            },
+          ],
+          [
+            {
+              action: "view-artist",
+              label: "View Artist",
+              iconHTML: PopupsManager.icons.user(16),
+              data: { artistId: song.artistId },
+            },
+            {
+              action: "view-album",
+              label: "View Album",
+              iconHTML: PopupsManager.icons.album(16),
+              data: {
+                artistId: song.artistId,
+                albumId: song.albumId,
+              },
+            },
+          ],
         ],
-      ],
 
-      itemExtraData: dataAttr,
-      onAction: (action) => {
-        if (action === "add-fav" && this.ui && this.ui.favorites) {
-          this.ui.favorites.toggleSong(song);
-        } else if (action === "add-playlist") {
-          if (window.favoritesPlaylists && typeof window.favoritesPlaylists.addToPlaylistModal === "function") {
-            window.favoritesPlaylists.addToPlaylistModal(song);
+        itemExtraData: dataAttr,
+
+        onAction: (action) => {
+          if (action === "add-fav" && this.ui && this.ui.favorites) {
+            this.ui.favorites.toggleSong(song);
+          } else if (action === "add-playlist") {
+            if (
+              window.favoritesPlaylists &&
+              typeof window.favoritesPlaylists.addToPlaylistModal === "function"
+            ) {
+              window.favoritesPlaylists.addToPlaylistModal(song);
+            }
+          } else if (action === "view-artist") {
+            if (this.ui && typeof this.ui.navigate === "function") {
+              this.ui.navigate("artist", song.artistId);
+            }
+          } else if (action === "view-album") {
+            if (this.ui && typeof this.ui.navigate === "function") {
+              this.ui.navigate("artist", song.artistId, song.albumId);
+            }
+          } else if (action === "copy-link") {
+            const url = `${window.location.origin}/artist/${song.artistId}/album/${song.albumId}?song=${song.id}`;
+
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard
+                .writeText(url)
+                .then(() => this.toast({ message: "Link copied to clipboard" }));
+            }
+          } else if (action === "offline-toggle") {
+            if (!window.offlineCache) return;
+
+            if (window.offlineCache.isCached && window.offlineCache.isCached(song)) {
+              if (window.offlineCache.removeSong) window.offlineCache.removeSong(song);
+            } else if (window.offlineCache.cacheSong) {
+              window.offlineCache.cacheSong(song);
+            }
           }
-        } else if (action === "view-artist") {
-          if (this.ui && typeof this.ui.navigate === "function") this.ui.navigate("artist", song.artistId);
-        } else if (action === "view-album") {
-          if (this.ui && typeof this.ui.navigate === "function") {
-            this.ui.navigate("artist", song.artistId, song.albumId);
-          }
-        } else if (action === "copy-link") {
-          const url = `${window.location.origin}/artist/${song.artistId}/album/${song.albumId}?song=${song.id}`;
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard
-              .writeText(url)
-              .then(() => this.toast({ message: "Link copied to clipboard" }));
-          }
-        } else if (action === "offline-toggle") {
-          if (!window.offlineCache) return;
-          if (window.offlineCache.isCached && window.offlineCache.isCached(song)) {
-            if (window.offlineCache.removeSong) window.offlineCache.removeSong(song);
-          } else if (window.offlineCache.cacheSong) {
-            window.offlineCache.cacheSong(song);
-          }
+        },
+      });
+
+      const updateFavoriteOption = () => {
+        if (!dropdown.el || !dropdown.isOpen) return;
+
+        const favoriteButton = dropdown.el.querySelector('[data-action="add-fav"]');
+        if (!favoriteButton) return;
+
+        const isFavorite = getIsFav();
+        const label = favoriteButton.querySelector(".label");
+        const icon = favoriteButton.querySelector(".icon");
+
+        if (label) {
+          label.textContent = isFavorite ? "Remove from Favorites" : "Add to Favorites";
         }
-      },
-    });
 
-    const updateFavoriteOption = () => {
-      if (!dropdown.el || !dropdown.isOpen) return;
+        if (icon) {
+          icon.innerHTML = PopupsManager.icons.heart(16, isFavorite);
+        }
 
-      const favoriteButton = dropdown.el.querySelector('[data-action="add-fav"]');
-      if (!favoriteButton) return;
+        favoriteButton.style.color = isFavorite ? "rgb(var(--colorPink))" : "";
+        favoriteButton.setAttribute("aria-pressed", String(isFavorite));
+      };
 
-      const isFavorite = getIsFav();
-      const label = favoriteButton.querySelector(".label");
-      const icon = favoriteButton.querySelector(".icon");
+      const onFavoritesChanged = (event) => {
+        const detail = event.detail || {};
 
-      if (label) {
-        label.textContent = isFavorite ? "Remove from Favorites" : "Add to Favorites";
-      }
+        if (String(detail.type) === "song" && String(detail.id) === String(songId)) {
+          updateFavoriteOption();
+        }
+      };
 
-      if (icon) {
-        icon.innerHTML = PopupsManager.icons.heart(16, isFavorite);
-      }
+      window.addEventListener(Events.FAVORITES_CHANGED, onFavoritesChanged);
 
-      favoriteButton.style.color = isFavorite ? "rgb(var(--colorPink))" : "";
-      favoriteButton.setAttribute("aria-pressed", String(isFavorite));
-    };
+      dropdown.beforeDestroy = () => {
+        window.removeEventListener(Events.FAVORITES_CHANGED, onFavoritesChanged);
+      };
 
-    const onFavoritesChanged = (event) => {
-      const detail = event.detail || {};
-      if (String(detail.type) === "song" && String(detail.id) === String(songId)) {
-        updateFavoriteOption();
-      }
-    };
+      updateFavoriteOption();
 
-    window.addEventListener(Events.FAVORITES_CHANGED, onFavoritesChanged);
+      return dropdown;
+    },
 
-    dropdown.beforeDestroy = () => {
-      window.removeEventListener(Events.FAVORITES_CHANGED, onFavoritesChanged);
-    };
+    artist: async (artistId, event) => {
+      const state = this.ui && this.ui.state;
+      if (!state) return null;
 
-    updateFavoriteOption();
+      const artist = await window.MusicStore.loadArtist(artistId).catch(() => null);
+      if (!artist) return null;
 
-    return dropdown;
-  }
+      const albumCount = (artist.albums || []).length;
+      const listeners = artist.monthlyListeners || "24.5K";
+      const topPlays = artist.topSong && artist.topSong.plays ? artist.topSong.plays : "12.3K";
 
-  // //////////////////////////////////////////////////////////////////////
-  // Artist popover
-  // //////////////////////////////////////////////////////////////////////
-  /** Open the artist preview card, loading the artist on demand. */
-  async showArtistPopover(artistId, event) {
-    const state = this.ui && this.ui.state;
-    if (!state) return null;
-
-    const artist = await window.MusicStore.loadArtist(artistId).catch(() => null);
-    if (!artist) return null;
-
-    const albumCount = (artist.albums || []).length;
-    const listeners = artist.monthlyListeners || "24.5K";
-    const topPlays =
-      artist.topSong && artist.topSong.plays ? artist.topSong.plays : "12.3K";
-
-    const content = `
+      const content = `
       <div class="popover-gradient-border"></div>
       <div class="popover-content">
         <div class="popover-header">
           <div class="popover-avatar-wrapper">
-            <img src="${PopupsManager.escapeAttr(artist.imageUrl || "")}" class="popover-avatar" alt="${PopupsManager.escapeAttr(artist.artist)}">
+            <img src="${PopupsManager.escape.attr(artist.imageUrl || "")}" class="popover-avatar" alt="${PopupsManager.escape.attr(artist.artist)}">
             <div class="popover-avatar-glow"></div>
           </div>
           <div class="popover-title-section">
-            <h3 class="popover-artist-name">${PopupsManager.escapeText(artist.artist)}</h3>
-            <span class="popover-genre-badge">${PopupsManager.escapeText(artist.genre || "Artist")}</span>
+            <h3 class="popover-artist-name">${PopupsManager.escape.text(artist.artist)}</h3>
+            <span class="popover-genre-badge">${PopupsManager.escape.text(artist.genre || "Artist")}</span>
           </div>
         </div>
         <div class="popover-stats">
@@ -616,33 +499,122 @@ class PopupsManager {
       </div>
     `;
 
-    return this.popover({
-      triggerEvent: event,
-      variant: "artist",
-      size: "artist",
-      content,
-      onAction: async (action) => {
-        if (navigator.vibrate && typeof navigator.vibrate === "function") navigator.vibrate(20);
+      return this.views.popover({
+        triggerEvent: event,
+        variant: "artist",
+        size: "artist",
+        content,
+        onAction: async (action) => {
+          if (navigator.vibrate && typeof navigator.vibrate === "function") navigator.vibrate(20);
 
-        if (action === "go-artist") {
-          if (this.ui && typeof this.ui.navigate === "function") this.ui.navigate("artist", artistId);
-        } else if (action === "play-top") {
-          const firstAlbum = (artist.albums || [])[0];
-          if (!firstAlbum) return;
-          const queue = await Utils.albumQueue(artist.id, firstAlbum.id);
-          if (queue.length && this.ui && this.ui.audioPlayer) {
-            this.ui.audioPlayer.playSong(queue[0], queue, true, "album");
+          if (action === "go-artist") {
+            if (this.ui && typeof this.ui.navigate === "function") {
+              this.ui.navigate("artist", artistId);
+            }
+          } else if (action === "play-top") {
+            const firstAlbum = (artist.albums || [])[0];
+            if (!firstAlbum) return;
+
+            const queue = await Utils.albumQueue(artist.id, firstAlbum.id);
+            if (queue.length && this.ui && this.ui.audioPlayer) {
+              this.ui.audioPlayer.playSong(queue[0], queue, true, "album");
+            }
           }
-        }
-      },
-    });
+        },
+      });
+    },
+  };
+
+  views = {
+    modal: (options) => {
+      const popup = new PopupsModal(this, options);
+      popup.show();
+      return popup;
+    },
+
+    dialog: (options) => {
+      const {
+        title = "",
+        message = "",
+        confirmLabel = "Confirm",
+        cancelLabel = "Cancel",
+        dangerous = false,
+        onConfirm,
+        onCancel,
+        size = "sm",
+      } = options;
+
+      const popup = new PopupsModal(this, {
+        title,
+        size,
+        closable: false,
+        content: `<p class="popups-dialog-message">${PopupsManager.escape.text(message)}</p>`,
+        actions: [
+          { label: cancelLabel, action: "cancel", type: "secondary" },
+          { label: confirmLabel, action: "confirm", type: dangerous ? "danger" : "primary" },
+        ],
+        onAction: (action) => {
+          if (action === "confirm") onConfirm && onConfirm();
+          else onCancel && onCancel();
+        },
+        onClose: () => {
+          onCancel && onCancel();
+        },
+      });
+
+      popup.show();
+      return popup;
+    },
+
+    dropdown: (options) => {
+      const popup = new PopupsDropdown(this, options);
+      popup.show();
+      return popup;
+    },
+
+    popover: (options) => {
+      const popup = new PopupsPopover(this, options);
+      popup.show();
+      return popup;
+    },
+
+    tooltip: (target, text) => {
+      const options = target instanceof HTMLElement ? { target, text } : target;
+      const popup = new PopupsTooltip(this, options);
+      popup.show();
+      return popup;
+    },
+  };
+
+  register(popup) { return this.registry.register(popup); }
+  unregister(popup) { return this.registry.unregister(popup); }
+  closeType(type) { return this.registry.closeType(type); }
+  closeAll() { return this.registry.closeAll(); }
+  repositionPopups() { return this.registry.reposition(); }
+  onKeyDown(event) { return this.registry.escape(event); }
+  enableTooltips(selector) { return this.tooltips.enable(selector); }
+  onTooltipEnter(event) { return this.tooltips.enter(event); }
+  ensureToastContainer() { return this.toasts.ensure(); }
+  updateToastStack() { return this.toasts.restack(); }
+  toast(options) { return this.toasts.push(options); }
+  showNotificationPanel(anchorEl) { return this.notices.panel(anchorEl); }
+  showSongMenu(songId, event) { return this.menus.song(songId, event); }
+  showArtistPopover(artistId, event) { return this.menus.artist(artistId, event); }
+  modal(options) { return this.views.modal(options); }
+  dialog(options) { return this.views.dialog(options); }
+  dropdown(options) { return this.views.dropdown(options); }
+  popover(options) { return this.views.popover(options); }
+  tooltip(target, text) { return this.views.tooltip(target, text); }
+
+  destroy() {
+    this.closeAll();
+    this.destroyed = true;
+    document.removeEventListener("keydown", this.keyHandler, true);
+    window.removeEventListener("resize", this.resizeHandler);
+    document.removeEventListener("mouseenter", this.tooltipEnterHandler, true);
   }
 }
 
-/**
- * Base class for every popup type. Handles the shared lifecycle:
- * render into the manager's container, attach/detach listeners, and clean up.
- */
 class PopupsBase {
   constructor(manager, options = {}) {
     this.manager = manager;
@@ -654,9 +626,27 @@ class PopupsBase {
     this.destroyed = false;
   }
 
+  items = {
+    find: (action) => {
+      const groups = Array.isArray(this.options.groups) ? this.options.groups : [];
+
+      for (const group of groups) {
+        if (!Array.isArray(group)) continue;
+
+        for (const item of group) {
+          if (String(item.action) === String(action)) return item;
+        }
+      }
+
+      return null;
+    },
+  };
+
   render() {
     return document.createElement("div");
   }
+
+  findItem(action) { return this.items.find(action); }
 
   show() {
     if (this.destroyed) return;
@@ -673,10 +663,6 @@ class PopupsBase {
     requestAnimationFrame(() => this.el.classList.add("popups-open"));
   }
 
-  /**
-   * Close the popup: fire `onClose`, play the exit transition, then destroy.
-   * Subclasses with their own exit animation override this.
-   */
   hide() {
     if (!this.isOpen || this.destroyed) return;
     this.isOpen = false;
@@ -684,8 +670,8 @@ class PopupsBase {
     if (this.options.onClose && typeof this.options.onClose === "function") {
       try {
         this.options.onClose(this);
-      } catch (e) {
-        console.error(e);
+      } catch (error) {
+        console.error(error);
       }
     }
 
@@ -693,7 +679,6 @@ class PopupsBase {
     setTimeout(() => this.destroy(), 220);
   }
 
-  /** Detach listeners and remove the popup element from the document. */
   destroy() {
     if (this.destroyed) return;
 
@@ -709,27 +694,51 @@ class PopupsBase {
 
   attachEvents() {}
   detachEvents() {}
-
-  /** Find a menu item by its action name (menus only define `groups`). */
-  findItem(action) {
-    const groups = Array.isArray(this.options.groups) ? this.options.groups : [];
-    for (const group of groups) {
-      if (!Array.isArray(group)) continue;
-      for (const item of group) {
-        if (String(item.action) === String(action)) return item;
-      }
-    }
-    return null;
-  }
 }
 
-/** Centered dialog surface with optional header, body and footer actions. */
 class PopupsModal extends PopupsBase {
   constructor(manager, options) {
     super(manager, options);
     this.type = "modal";
     this.closable = options.closable !== false;
   }
+
+  events = {
+    click: (event) => {
+      const button = event.target.closest("[data-action]");
+      if (!button) return;
+
+      event.stopPropagation();
+
+      const action = button.dataset.action;
+      const item = this.findItem(action);
+
+      if (this.options.onAction && typeof this.options.onAction === "function") {
+        this.options.onAction(action, item);
+      } else if (item && typeof item.onClick === "function") {
+        item.onClick(action, item);
+      }
+
+      const persistentActions = Array.isArray(this.options.persistentActions)
+        ? this.options.persistentActions
+        : [];
+
+      if (!persistentActions.includes(action)) {
+        this.hide();
+      }
+    },
+
+    backdrop: (event) => {
+      if (event.target !== this.el) return;
+
+      event.preventDefault();
+      this.bounce();
+    },
+
+    outside: (event) => {
+      if (!this.el.contains(event.target)) this.hide();
+    },
+  };
 
   render() {
     const overlay = document.createElement("div");
@@ -741,9 +750,10 @@ class PopupsModal extends PopupsBase {
     const actions = Array.isArray(this.options.actions) ? this.options.actions : [];
 
     const actionButtons = actions
-      .map((action, idx) => {
-        const actionName = action.action !== undefined ? action.action : String(idx);
-        return `<button class="popups-btn popups-btn-${action.type || "secondary"}" data-action="${PopupsManager.escapeAttr(actionName)}" type="button">${PopupsManager.escapeText(action.label || "")}</button>`;
+      .map((action, index) => {
+        const actionName = action.action !== undefined ? action.action : String(index);
+
+        return `<button class="popups-btn popups-btn-${action.type || "secondary"}" data-action="${PopupsManager.escape.attr(actionName)}" type="button">${PopupsManager.escape.text(action.label || "")}</button>`;
       })
       .join("");
 
@@ -751,7 +761,7 @@ class PopupsModal extends PopupsBase {
       <div class="popups-modal popups-size-${size} popups-surface" role="dialog" aria-modal="true">
         ${
           this.options.title
-            ? `<div class="popups-modal-header"><h3 class="popups-modal-title">${PopupsManager.escapeText(this.options.title)}</h3>${closable ? `<button class="popups-close-btn" data-action="close" aria-label="Close">${PopupsManager.icons.close(18)}</button>` : ""}</div>`
+            ? `<div class="popups-modal-header"><h3 class="popups-modal-title">${PopupsManager.escape.text(this.options.title)}</h3>${closable ? `<button class="popups-close-btn" data-action="close" aria-label="Close">${PopupsManager.icons.close(18)}</button>` : ""}</div>`
             : closable
               ? `<button class="popups-close-btn popups-close-float" data-action="close" aria-label="Close">${PopupsManager.icons.close(18)}</button>`
               : ""
@@ -771,59 +781,21 @@ class PopupsModal extends PopupsBase {
   }
 
   attachEvents() {
-    this.onItemClick = (e) => {
-      const btn = e.target.closest("[data-action]");
-      if (!btn) return;
-
-      e.stopPropagation();
-
-      const action = btn.dataset.action;
-      const item = this.findItem(action);
-
-      if (this.options.onAction && typeof this.options.onAction === "function") {
-        this.options.onAction(action, item);
-      } else if (item && typeof item.onClick === "function") {
-        item.onClick(action, item);
-      }
-
-      const persistentActions = Array.isArray(this.options.persistentActions)
-        ? this.options.persistentActions
-        : [];
-
-      if (!persistentActions.includes(action)) {
-        this.hide();
-      }
-    };
-
-    this.backdropMouseDown = (e) => {
-      if (e.target === this.el) {
-        e.preventDefault();
-        this.bounce();
-      }
-    };
-
-    this.el.addEventListener("mousedown", this.backdropMouseDown);
-    this.el.addEventListener("click", this.onItemClick);
+    this.el.addEventListener("mousedown", this.events.backdrop);
+    this.el.addEventListener("click", this.events.click);
 
     setTimeout(() => {
-      this.outsideClick = (e) => {
-        if (!this.el.contains(e.target)) this.hide();
-      };
-
-      document.addEventListener("click", this.outsideClick, { once: true });
+      document.addEventListener("click", this.events.outside, { once: true });
     }, 0);
   }
 
   detachEvents() {
     if (this.el) {
-      this.el.removeEventListener("mousedown", this.backdropMouseDown);
-      this.el.removeEventListener("click", this.onItemClick);
+      this.el.removeEventListener("mousedown", this.events.backdrop);
+      this.el.removeEventListener("click", this.events.click);
     }
 
-    if (this.outsideClick) {
-      document.removeEventListener("click", this.outsideClick);
-      this.outsideClick = null;
-    }
+    document.removeEventListener("click", this.events.outside);
   }
 
   bounce() {
@@ -835,15 +807,65 @@ class PopupsModal extends PopupsBase {
     inner.classList.add("popups-bounce");
     setTimeout(() => inner.classList.remove("popups-bounce"), 300);
   }
-
 }
 
-/** Context menu positioned at a pointer or anchor rectangle. */
 class PopupsDropdown extends PopupsBase {
   constructor(manager, options) {
     super(manager, options);
     this.type = "dropdown";
   }
+
+  events = {
+    click: (event) => {
+      const button = event.target.closest("[data-action]");
+      if (!button) return;
+
+      event.stopPropagation();
+
+      const action = button.dataset.action;
+      const item = this.findItem(action);
+
+      if (this.options.onAction && typeof this.options.onAction === "function") {
+        this.options.onAction(action, item);
+      } else if (item && typeof item.onClick === "function") {
+        item.onClick(action, item);
+      }
+
+      this.hide();
+    },
+
+    outside: (event) => {
+      if (!this.el.contains(event.target)) this.hide();
+    },
+  };
+
+  geometry = {
+    at: (x, y) => {
+      const pad = 12;
+
+      this.el.style.setProperty("--popups-x", `${x}px`);
+      this.el.style.setProperty("--popups-y", `${y}px`);
+      this.el.style.left = `${x}px`;
+      this.el.style.top = `${y}px`;
+
+      requestAnimationFrame(() => {
+        const rect = this.el.getBoundingClientRect();
+
+        let left = x;
+        let top = y;
+
+        if (rect.right > window.innerWidth - pad) left = window.innerWidth - rect.width - pad;
+        if (left < pad) left = pad;
+        if (rect.bottom > window.innerHeight - pad) top = window.innerHeight - rect.height - pad;
+        if (top < pad) top = pad;
+
+        this.el.style.left = `${left}px`;
+        this.el.style.top = `${top}px`;
+      });
+    },
+
+    rect: (rect) => this.geometry.at(rect.left, rect.bottom + 6),
+  };
 
   render() {
     const el = document.createElement("div");
@@ -859,26 +881,30 @@ class PopupsDropdown extends PopupsBase {
 
     if (header) {
       html.push(
-        `<div class="header"><span class="title">${PopupsManager.escapeText(header.title || "")}</span><span class="subtitle">${PopupsManager.escapeText(header.subtitle || "")}</span></div><div class="divider"></div>`
+        `<div class="header"><span class="title">${PopupsManager.escape.text(header.title || "")}</span><span class="subtitle">${PopupsManager.escape.text(header.subtitle || "")}</span></div><div class="divider"></div>`
       );
     }
 
     let groupIndex = 0;
+
     groups.forEach((group) => {
       if (!Array.isArray(group) || group.length === 0) return;
       if (groupIndex > 0) html.push('<div class="divider"></div>');
       groupIndex += 1;
 
       html.push('<div class="group">');
+
       group.forEach((item) => {
         const extra = typeof extras === "function" ? extras(item.data) : extras;
+
         html.push(`
-          <button class="option" data-action="${PopupsManager.escapeAttr(item.action)}" ${item.style ? `style="${PopupsManager.escapeAttr(item.style)}"` : ""} ${extra} type="button">
+          <button class="option" data-action="${PopupsManager.escape.attr(item.action)}" ${item.style ? `style="${PopupsManager.escape.attr(item.style)}"` : ""} ${extra} type="button">
             ${item.iconHTML ? `<span class="icon">${item.iconHTML}</span>` : ""}
-            <span class="label">${PopupsManager.escapeText(item.label || item.action)}</span>
+            <span class="label">${PopupsManager.escape.text(item.label || item.action)}</span>
           </button>
         `);
       });
+
       html.push("</div>");
     });
 
@@ -888,152 +914,116 @@ class PopupsDropdown extends PopupsBase {
 
   show() {
     super.show();
-    const e = this.options.triggerEvent;
-    if (e && typeof e.clientX === "number") this.positionAt(e.clientX, e.clientY);
-    else if (this.options.rect) this.positionAtRect(this.options.rect);
+
+    const event = this.options.triggerEvent;
+    if (event && typeof event.clientX === "number") this.geometry.at(event.clientX, event.clientY);
+    else if (this.options.rect) this.geometry.rect(this.options.rect);
   }
 
-  positionAt(x, y) {
-    const pad = 12;
-    this.el.style.setProperty("--popups-x", `${x}px`);
-    this.el.style.setProperty("--popups-y", `${y}px`);
-    this.el.style.left = `${x}px`;
-    this.el.style.top = `${y}px`;
-
-    requestAnimationFrame(() => {
-      const rect = this.el.getBoundingClientRect();
-      let left = x;
-      let top = y;
-
-      if (rect.right > window.innerWidth - pad) left = window.innerWidth - rect.width - pad;
-      if (left < pad) left = pad;
-      if (rect.bottom > window.innerHeight - pad) top = window.innerHeight - rect.height - pad;
-      if (top < pad) top = pad;
-
-      this.el.style.left = `${left}px`;
-      this.el.style.top = `${top}px`;
-    });
-  }
-
-  positionAtRect(rect) {
-    this.positionAt(rect.left, rect.bottom + 6);
-  }
+  positionAt(x, y) { this.geometry.at(x, y); }
+  positionAtRect(rect) { this.geometry.rect(rect); }
 
   attachEvents() {
-    this.onItemClick = (e) => {
-      const btn = e.target.closest("[data-action]");
-      if (!btn) return;
-
-      e.stopPropagation();
-
-      const action = btn.dataset.action;
-      const item = this.findItem(action);
-
-      if (this.options.onAction && typeof this.options.onAction === "function") {
-        this.options.onAction(action, item);
-      } else if (item && typeof item.onClick === "function") {
-        item.onClick(action, item);
-      }
-
-      this.hide();
-    };
-
-    this.el.addEventListener("click", this.onItemClick);
+    this.el.addEventListener("click", this.events.click);
 
     setTimeout(() => {
-      this.outsideClick = (e) => {
-        if (!this.el.contains(e.target)) this.hide();
-      };
-      document.addEventListener("click", this.outsideClick, { once: true });
+      document.addEventListener("click", this.events.outside, { once: true });
     }, 0);
   }
 
   detachEvents() {
-    if (this.el) this.el.removeEventListener("click", this.onItemClick);
-    if (this.outsideClick) {
-      document.removeEventListener("click", this.outsideClick);
-      this.outsideClick = null;
-    }
+    if (this.el) this.el.removeEventListener("click", this.events.click);
+    document.removeEventListener("click", this.events.outside);
   }
 }
 
-/** Anchored panel used for artist cards and notification history. */
 class PopupsPopover extends PopupsBase {
   constructor(manager, options) {
     super(manager, options);
     this.type = "popover";
   }
 
+  events = {
+    click: (event) => {
+      event.stopPropagation();
+
+      const button = event.target.closest("[data-action]");
+      if (!button) return;
+
+      const action = button.dataset.action;
+
+      if (this.options.onAction && typeof this.options.onAction === "function") {
+        this.options.onAction(action, button.dataset, this);
+      }
+
+      if (!this.options.persistentActions || !this.options.persistentActions.includes(action)) {
+        this.hide();
+      }
+    },
+
+    outside: (event) => {
+      if (!this.el.contains(event.target)) this.hide();
+    },
+  };
+
+  geometry = {
+    at: (x, y) => {
+      const pad = 20;
+
+      this.el.style.left = `${x}px`;
+      this.el.style.top = `${y}px`;
+
+      requestAnimationFrame(() => {
+        const rect = this.el.getBoundingClientRect();
+
+        let left = x;
+        let top = y;
+
+        if (rect.right > window.innerWidth - pad) left = window.innerWidth - rect.width - pad;
+        if (left < pad) left = pad;
+        if (rect.bottom > window.innerHeight - pad) top = window.innerHeight - rect.height - pad;
+        if (top < pad) top = pad;
+
+        this.el.style.left = `${left}px`;
+        this.el.style.top = `${top}px`;
+      });
+    },
+  };
+
   render() {
     const el = document.createElement("div");
     const size = this.options.size || "md";
+
     el.className = `popups-popover popups-popover-${size} popups-surface animate-popoverReveal`;
     el.setAttribute("data-popover", this.options.variant || "generic");
     el.innerHTML = `<div class="popups-popover-inner">${this.options.content || ""}</div>`;
+
     return el;
   }
 
   show() {
     super.show();
 
-    const e = this.options.triggerEvent;
-    if (e && typeof e.clientX === "number") this.positionAt(e.clientX, e.clientY);
-    else if (this.options.x != null && this.options.y != null) this.positionAt(this.options.x, this.options.y);
+    const event = this.options.triggerEvent;
+    if (event && typeof event.clientX === "number") this.geometry.at(event.clientX, event.clientY);
+    else if (this.options.x != null && this.options.y != null) {
+      this.geometry.at(this.options.x, this.options.y);
+    }
   }
 
-  positionAt(x, y) {
-    const pad = 20;
-    this.el.style.left = `${x}px`;
-    this.el.style.top = `${y}px`;
-
-    requestAnimationFrame(() => {
-      const rect = this.el.getBoundingClientRect();
-      let left = x;
-      let top = y;
-
-      if (rect.right > window.innerWidth - pad) left = window.innerWidth - rect.width - pad;
-      if (left < pad) left = pad;
-      if (rect.bottom > window.innerHeight - pad) top = window.innerHeight - rect.height - pad;
-      if (top < pad) top = pad;
-
-      this.el.style.left = `${left}px`;
-      this.el.style.top = `${top}px`;
-    });
-  }
+  positionAt(x, y) { this.geometry.at(x, y); }
 
   attachEvents() {
-    this.onClick = (e) => {
-      e.stopPropagation();
-
-      const btn = e.target.closest("[data-action]");
-      if (!btn) return;
-
-      const action = btn.dataset.action;
-      if (this.options.onAction && typeof this.options.onAction === "function") {
-        this.options.onAction(action, btn.dataset, this);
-      }
-
-      if (!this.options.persistentActions || !this.options.persistentActions.includes(action)) {
-        this.hide();
-      }
-    };
-
-    this.el.addEventListener("click", this.onClick);
+    this.el.addEventListener("click", this.events.click);
 
     setTimeout(() => {
-      this.outsideClick = (e) => {
-        if (!this.el.contains(e.target)) this.hide();
-      };
-      window.addEventListener("click", this.outsideClick, { once: true });
+      window.addEventListener("click", this.events.outside, { once: true });
     }, 10);
   }
 
   detachEvents() {
-    if (this.el) this.el.removeEventListener("click", this.onClick);
-    if (this.outsideClick) {
-      window.removeEventListener("click", this.outsideClick);
-      this.outsideClick = null;
-    }
+    if (this.el) this.el.removeEventListener("click", this.events.click);
+    window.removeEventListener("click", this.events.outside);
   }
 
   hide() {
@@ -1043,8 +1033,8 @@ class PopupsPopover extends PopupsBase {
     if (this.options.onClose && typeof this.options.onClose === "function") {
       try {
         this.options.onClose(this);
-      } catch (e) {
-        console.error(e);
+      } catch (error) {
+        console.error(error);
       }
     }
 
@@ -1053,7 +1043,6 @@ class PopupsPopover extends PopupsBase {
   }
 }
 
-/** Small hover hint anchored to a target element. */
 class PopupsTooltip extends PopupsBase {
   constructor(manager, options) {
     super(manager, options);
@@ -1092,6 +1081,7 @@ class PopupsTooltip extends PopupsBase {
 
     if (top < pad) top = rect.bottom + 6;
     if (left < pad) left = pad;
+
     if (left + tipRect.width > window.innerWidth - pad) {
       left = window.innerWidth - tipRect.width - pad;
     }
@@ -1109,7 +1099,6 @@ class PopupsTooltip extends PopupsBase {
   }
 }
 
-/** Transient notification with progress, pause-on-hover and drag-to-dismiss. */
 class PopupsToast extends PopupsBase {
   constructor(manager, options) {
     super(manager, options);
@@ -1120,6 +1109,99 @@ class PopupsToast extends PopupsBase {
     this.dragStartX = 0;
     this.dragging = false;
   }
+
+  events = {
+    close: () => this.hide(),
+
+    undo: (event) => {
+      event.stopPropagation();
+      if (this.options.onUndo) this.options.onUndo(this);
+      this.hide();
+    },
+
+    enter: () => {
+      this.paused = true;
+    },
+
+    leave: () => {
+      this.paused = false;
+      this.lastTick = performance.now();
+    },
+
+    pointerDown: (event) => {
+      if (event.target.closest(".popups-toast-close, .popups-toast-undo")) return;
+
+      this.dragging = true;
+      this.dragStartX = event.clientX;
+      this.el.classList.add("popups-toast-dragging");
+      this.el.style.transition = "none";
+
+      if (event.target.setPointerCapture) event.target.setPointerCapture(event.pointerId);
+    },
+
+    pointerMove: (event) => {
+      if (!this.dragging) return;
+
+      const distance = event.clientX - this.dragStartX;
+      const scale = this.stack.scale();
+
+      this.el.style.transform = `translate3d(${distance}px, 0, 0) scale(${scale})`;
+    },
+
+    pointerUp: (event) => {
+      if (!this.dragging) return;
+      this.dragging = false;
+
+      const distance = event.clientX - this.dragStartX;
+
+      this.el.classList.remove("popups-toast-dragging");
+      this.el.style.transition = "";
+      this.el.style.transform = "";
+
+      if (distance > 100) {
+        this.el.classList.add("popups-toast-out-right");
+        setTimeout(() => this.destroy(), 350);
+      } else if (distance < -100) {
+        this.el.classList.add("popups-toast-out-left");
+        setTimeout(() => this.destroy(), 350);
+      }
+    },
+  };
+
+  stack = {
+    scale: () => {
+      const index = Number(this.el.getAttribute("data-stack-idx")) || 0;
+
+      if (index === 0) return 1;
+      if (index === 1) return 0.96;
+      if (index === 2) return 0.92;
+
+      return 0.88;
+    },
+  };
+
+  progress = {
+    tick: () => {
+      if (this.destroyed || !this.isOpen) return;
+
+      const now = performance.now();
+
+      if (!this.paused) {
+        this.remaining -= now - this.lastTick;
+
+        const percentage = Math.max(0, (this.remaining / this.duration) * 100);
+        if (this.fill) this.fill.style.width = `${percentage}%`;
+
+        if (this.remaining <= 0) {
+          this.hide();
+          return;
+        }
+      }
+
+      this.lastTick = now;
+      this.raf = requestAnimationFrame(() => this.progress.tick());
+    },
+  };
 
   render() {
     const type = ["info", "success", "warning", "error"].includes(this.options.type)
@@ -1139,8 +1221,8 @@ class PopupsToast extends PopupsBase {
       <button class="popups-toast-close" aria-label="Close">${PopupsManager.icons.close(14)}</button>
       <div class="popups-toast-icon">${PopupsManager.icons[iconMap[type]](18)}</div>
       <div class="popups-toast-body">
-        ${this.options.title ? `<div class="popups-toast-title">${PopupsManager.escapeText(this.options.title)}</div>` : ""}
-        ${this.options.message ? `<div class="popups-toast-message">${PopupsManager.escapeText(this.options.message)}</div>` : ""}
+        ${this.options.title ? `<div class="popups-toast-title">${PopupsManager.escape.text(this.options.title)}</div>` : ""}
+        ${this.options.message ? `<div class="popups-toast-message">${PopupsManager.escape.text(this.options.message)}</div>` : ""}
       </div>
       ${hasUndo ? `<button class="popups-toast-undo" aria-label="Undo">${PopupsManager.icons.undo(14)}<span>Undo</span></button>` : ""}
     `;
@@ -1153,6 +1235,7 @@ class PopupsToast extends PopupsBase {
     if (this.destroyed) return;
 
     this.el = this.render();
+
     const container = this.manager.ensureToastContainer();
     container.insertBefore(this.el, container.firstChild);
 
@@ -1164,7 +1247,7 @@ class PopupsToast extends PopupsBase {
     requestAnimationFrame(() => this.el.classList.add("popups-open"));
 
     this.lastTick = performance.now();
-    this.tick();
+    this.progress.tick();
   }
 
   hide(direction = null) {
@@ -1181,8 +1264,8 @@ class PopupsToast extends PopupsBase {
       setTimeout(() => {
         try {
           this.options.onClose(this);
-        } catch (e) {
-          console.error(e);
+        } catch (error) {
+          console.error(error);
         }
       }, 250);
     }
@@ -1197,71 +1280,16 @@ class PopupsToast extends PopupsBase {
     const closeBtn = this.el.querySelector(".popups-toast-close");
     const undoBtn = this.el.querySelector(".popups-toast-undo");
 
-    this.onClose = () => this.hide();
-    closeBtn && closeBtn.addEventListener("click", this.onClose);
+    closeBtn && closeBtn.addEventListener("click", this.events.close);
 
-    if (undoBtn) {
-      this.onUndo = (e) => {
-        e.stopPropagation();
-        if (this.options.onUndo) this.options.onUndo(this);
-        this.hide();
-      };
-      undoBtn.addEventListener("click", this.onUndo);
-    }
+    if (undoBtn) undoBtn.addEventListener("click", this.events.undo);
 
-    this.onEnter = () => {
-      this.paused = true;
-    };
-
-    this.onLeave = () => {
-      this.paused = false;
-      this.lastTick = performance.now();
-    };
-
-    this.el.addEventListener("mouseenter", this.onEnter);
-    this.el.addEventListener("mouseleave", this.onLeave);
-
-    this.onPointerDown = (e) => {
-      if (e.target.closest(".popups-toast-close, .popups-toast-undo")) return;
-
-      this.dragging = true;
-      this.dragStartX = e.clientX;
-      this.el.classList.add("popups-toast-dragging");
-      this.el.style.transition = "none";
-
-      if (e.target.setPointerCapture) e.target.setPointerCapture(e.pointerId);
-    };
-
-    this.onPointerMove = (e) => {
-      if (!this.dragging) return;
-
-      const dx = e.clientX - this.dragStartX;
-      const scale = this.getStackScale();
-      this.el.style.transform = `translate3d(${dx}px, 0, 0) scale(${scale})`;
-    };
-
-    this.onPointerUp = (e) => {
-      if (!this.dragging) return;
-      this.dragging = false;
-
-      const dx = e.clientX - this.dragStartX;
-      this.el.classList.remove("popups-toast-dragging");
-      this.el.style.transition = "";
-      this.el.style.transform = "";
-
-      if (dx > 100) {
-        this.el.classList.add("popups-toast-out-right");
-        setTimeout(() => this.destroy(), 350);
-      } else if (dx < -100) {
-        this.el.classList.add("popups-toast-out-left");
-        setTimeout(() => this.destroy(), 350);
-      }
-    };
-
-    this.el.addEventListener("pointerdown", this.onPointerDown);
-    this.el.addEventListener("pointermove", this.onPointerMove);
-    this.el.addEventListener("pointerup", this.onPointerUp);
-    this.el.addEventListener("pointercancel", this.onPointerUp);
+    this.el.addEventListener("mouseenter", this.events.enter);
+    this.el.addEventListener("mouseleave", this.events.leave);
+    this.el.addEventListener("pointerdown", this.events.pointerDown);
+    this.el.addEventListener("pointermove", this.events.pointerMove);
+    this.el.addEventListener("pointerup", this.events.pointerUp);
+    this.el.addEventListener("pointercancel", this.events.pointerUp);
   }
 
   detachEvents() {
@@ -1270,56 +1298,21 @@ class PopupsToast extends PopupsBase {
     const closeBtn = this.el.querySelector(".popups-toast-close");
     const undoBtn = this.el.querySelector(".popups-toast-undo");
 
-    closeBtn && closeBtn.removeEventListener("click", this.onClose);
-    undoBtn && undoBtn.removeEventListener("click", this.onUndo);
+    closeBtn && closeBtn.removeEventListener("click", this.events.close);
+    undoBtn && undoBtn.removeEventListener("click", this.events.undo);
 
-    this.el.removeEventListener("mouseenter", this.onEnter);
-    this.el.removeEventListener("mouseleave", this.onLeave);
-    this.el.removeEventListener("pointerdown", this.onPointerDown);
-    this.el.removeEventListener("pointermove", this.onPointerMove);
-    this.el.removeEventListener("pointerup", this.onPointerUp);
-    this.el.removeEventListener("pointercancel", this.onPointerUp);
+    this.el.removeEventListener("mouseenter", this.events.enter);
+    this.el.removeEventListener("mouseleave", this.events.leave);
+    this.el.removeEventListener("pointerdown", this.events.pointerDown);
+    this.el.removeEventListener("pointermove", this.events.pointerMove);
+    this.el.removeEventListener("pointerup", this.events.pointerUp);
+    this.el.removeEventListener("pointercancel", this.events.pointerUp);
   }
 
-  getStackScale() {
-    const idx = Number(this.el.getAttribute("data-stack-idx")) || 0;
-    if (idx === 0) return 1;
-    if (idx === 1) return 0.96;
-    if (idx === 2) return 0.92;
-    return 0.88;
-  }
-
-  tick() {
-    if (this.destroyed || !this.isOpen) return;
-
-    const now = performance.now();
-
-    if (!this.paused) {
-      const dt = now - this.lastTick;
-      this.remaining -= dt;
-
-      const pct = Math.max(0, (this.remaining / this.duration) * 100);
-      if (this.fill) this.fill.style.width = `${pct}%`;
-
-      if (this.remaining <= 0) {
-        this.hide();
-        return;
-      }
-    }
-
-    this.lastTick = now;
-    this.raf = requestAnimationFrame(() => this.tick());
-  }
+  getStackScale() { return this.stack.scale(); }
+  tick() { return this.progress.tick(); }
 }
 
-// ////////////////////////////////////////////////////////////////////////
-// Favourites
-// ////////////////////////////////////////////////////////////////////////
-
-/**
- * Thin adapter over the favourites store. Optimistic overrides keep a heart
- * responsive while an async toggle settles, and roll back on failure.
- */
 class HeartStore {
   constructor(favoritesPlaylists, state) {
     this.fav = favoritesPlaylists;
@@ -1327,16 +1320,23 @@ class HeartStore {
     this.localOverrides = new Map();
   }
 
-  makeKey(type, id) {
-    return `${type}:${id}`;
-  }
+  overrides = {
+    make: (type, id) => `${type}:${id}`,
 
-  /** True when `type:id` is a favourite (optimistic override wins). */
-  is(type, id) {
-    const override = this.localOverrides.get(this.makeKey(type, id));
-    if (override !== undefined) return override;
+    get: (type, id) => this.localOverrides.get(this.overrides.make(type, id)),
 
+    set: (type, id, value) => {
+      this.localOverrides.set(this.overrides.make(type, id), value);
+    },
+
+    clear: (type, id) => {
+      this.localOverrides.delete(this.overrides.make(type, id));
+    },
+  };
+
+  read(type, id) {
     const fav = this.fav;
+
     switch (type) {
       case "song":     return fav.isSong(id);
       case "artist":   return fav.isArtist(id);
@@ -1346,20 +1346,25 @@ class HeartStore {
     }
   }
 
-  setOverride(type, id, value) {
-    this.localOverrides.set(this.makeKey(type, id), value);
+  makeKey(type, id) { return this.overrides.make(type, id); }
+
+  is(type, id) {
+    const override = this.overrides.get(type, id);
+    if (override !== undefined) return override;
+
+    return this.read(type, id);
   }
 
-  clearOverride(type, id) {
-    this.localOverrides.delete(this.makeKey(type, id));
-  }
+  setOverride(type, id, value) { this.overrides.set(type, id, value); }
 
-  /** Toggle a favourite through the store, awaiting async persistence. */
+  clearOverride(type, id) { this.overrides.clear(type, id); }
+
   async set(type, id, value) {
     if (this.is(type, id) === value) return;
     this.clearOverride(type, id);
 
     const fav = this.fav;
+
     switch (type) {
       case "song": {
         const song = this.state.getSongById(id);
@@ -1379,7 +1384,6 @@ class HeartStore {
   }
 }
 
-/** One bound heart control: hover feedback, confirmation phase, error state. */
 class HeartButton {
   constructor(el, type, id, manager) {
     this.el = el;
@@ -1390,25 +1394,67 @@ class HeartButton {
     this.phase = null;
     this.timer = null;
 
-    this.onEnter = () => {
-      this.isHovering = true;
-      this.render();
-    };
-
-    this.onLeave = () => {
-      this.isHovering = false;
-      this.render();
-    };
-
-    this.onClick = (e) => this.handleClick(e);
-
-    el.addEventListener("mouseenter", this.onEnter);
-    el.addEventListener("mouseleave", this.onLeave);
-    el.addEventListener("click", this.onClick);
+    el.addEventListener("mouseenter", this.events.enter);
+    el.addEventListener("mouseleave", this.events.leave);
+    el.addEventListener("click", this.events.click);
     el.classList.add("heart-bound");
 
     this.render();
   }
+
+  events = {
+    enter: () => {
+      this.isHovering = true;
+      this.render();
+    },
+
+    leave: () => {
+      this.isHovering = false;
+      this.render();
+    },
+
+    click: (event) => this.actions.click(event),
+  };
+
+  actions = {
+    click: async (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+
+      if (this.phase === "confirm" || this.phase === "error") return;
+
+      const wasLiked = this.liked;
+
+      try {
+        if (wasLiked) {
+          await this.manager.store.set(this.type, this.id, false);
+          this.phase = null;
+          this.render();
+        } else {
+          this.phase = "confirm";
+          this.render();
+
+          await this.manager.store.set(this.type, this.id, true);
+
+          clearTimeout(this.timer);
+          this.timer = setTimeout(() => {
+            this.phase = null;
+            this.render();
+          }, 3000);
+        }
+      } catch (error) {
+        this.manager.store.setOverride(this.type, this.id, wasLiked);
+        this.phase = "error";
+        this.render();
+
+        clearTimeout(this.timer);
+        this.timer = setTimeout(() => {
+          this.phase = null;
+          this.render();
+        }, 4000);
+      }
+    },
+  };
 
   get liked() {
     return this.manager.store.is(this.type, this.id);
@@ -1417,10 +1463,16 @@ class HeartButton {
   getIcon() {
     if (this.phase === "error") return PopupsManager.icons.heart(20, true);
     if (this.phase === "confirm") return PopupsManager.icons.heart(20, true);
+
     if (this.liked) {
-      return this.isHovering ? PopupsManager.icons.heart(20, true) : PopupsManager.icons.heart(18, true);
+      return this.isHovering
+        ? PopupsManager.icons.heart(20, true)
+        : PopupsManager.icons.heart(18, true);
     }
-    return this.isHovering ? PopupsManager.icons.heart(20, false) : PopupsManager.icons.heart(18, false);
+
+    return this.isHovering
+      ? PopupsManager.icons.heart(20, false)
+      : PopupsManager.icons.heart(18, false);
   }
 
   render() {
@@ -1432,6 +1484,7 @@ class HeartButton {
     this.el.innerHTML = this.getIcon();
 
     const liked = this.liked;
+
     this.el.classList.toggle(StateClasses.FAVORITED, liked);
     this.el.classList.toggle(StateClasses.IS_FAVORITE, liked);
     this.el.classList.toggle("heart-busy", this.phase !== null);
@@ -1439,49 +1492,9 @@ class HeartButton {
     this.el.setAttribute("title", liked ? "Remove from favorites" : "Add to favorites");
   }
 
-  /**
-   * Toggle the favourite. Adding enters a short confirmation phase; a failed
-   * write restores the previous state and shows the error phase.
-   */
-  async handleClick(e) {
-    e.stopPropagation();
-    e.preventDefault();
-
-    if (this.phase === "confirm" || this.phase === "error") return;
-
-    const wasLiked = this.liked;
-
-    try {
-      if (wasLiked) {
-        await this.manager.store.set(this.type, this.id, false);
-        this.phase = null;
-        this.render();
-      } else {
-        this.phase = "confirm";
-        this.render();
-
-        await this.manager.store.set(this.type, this.id, true);
-        clearTimeout(this.timer);
-        this.timer = setTimeout(() => {
-          this.phase = null;
-          this.render();
-        }, 3000);
-      }
-    } catch (err) {
-      this.manager.store.setOverride(this.type, this.id, wasLiked);
-      this.phase = "error";
-      this.render();
-
-      clearTimeout(this.timer);
-      this.timer = setTimeout(() => {
-        this.phase = null;
-        this.render();
-      }, 4000);
-    }
-  }
-
   sync() {
     if (this.phase === "confirm" || this.phase === "error") return;
+
     this.render();
   }
 
@@ -1489,34 +1502,53 @@ class HeartButton {
     clearTimeout(this.timer);
     this.timer = null;
 
-    this.el.removeEventListener("mouseenter", this.onEnter);
-    this.el.removeEventListener("mouseleave", this.onLeave);
-    this.el.removeEventListener("click", this.onClick);
+    this.el.removeEventListener("mouseenter", this.events.enter);
+    this.el.removeEventListener("mouseleave", this.events.leave);
+    this.el.removeEventListener("click", this.events.click);
     this.el.classList.remove("heart-bound");
 
     this.manager.instances.delete(this.el);
   }
 }
 
-/**
- * Binds heart markup to the favourites store and keeps every instance in
- * sync, including markup added later by page renders (MutationObserver).
- */
 class HeartButtonManager {
+  static selectors = [
+    "[data-heart-type][data-heart-id]",
+    "[data-fav-song]",
+    "[data-artist-heart]",
+    "[data-heart-playlist]",
+    '[data-action="toggle-favorite-album"][data-album-id]',
+  ].join(",");
+
+  static describe(el) {
+    const data = el.dataset || {};
+
+    if (data.heartType && data.heartId) return { type: data.heartType, id: data.heartId };
+    if (data.favSong) return { type: "song", id: data.favSong };
+    if (data.artistHeart) return { type: "artist", id: data.artistHeart };
+    if (data.heartPlaylist) return { type: "playlist", id: data.heartPlaylist };
+    if (data.action === "toggle-favorite-album" && data.albumId) {
+      return { type: "album", id: data.albumId };
+    }
+
+    return null;
+  }
+
   constructor(favoritesPlaylists, state) {
     this.store = new HeartStore(favoritesPlaylists, state);
     this.instances = new Map();
 
-    window.addEventListener(Events.FAVORITES_CHANGED, (e) => {
-      const { type, id } = e.detail || {};
-      if (type && id != null) this.syncEntity(type, String(id));
-      else this.syncAll();
+    window.addEventListener(Events.FAVORITES_CHANGED, (event) => {
+      const { type, id } = event.detail || {};
+
+      if (type && id != null) this.bindings.syncEntity(type, String(id));
+      else this.bindings.syncAll();
     });
 
     this.observer = new MutationObserver((mutations) => {
-      for (const m of mutations) {
-        for (const node of m.addedNodes) {
-          if (node.nodeType === 1) this.bindAll(node);
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          if (node.nodeType === 1) this.bindings.all(node);
         }
       }
     });
@@ -1528,63 +1560,57 @@ class HeartButtonManager {
     else document.addEventListener("DOMContentLoaded", startObserving, { once: true });
   }
 
-  static describe(el) {
-    const d = el.dataset || {};
-    if (d.heartType && d.heartId) return { type: d.heartType, id: d.heartId };
-    if (d.favSong) return { type: "song", id: d.favSong };
-    if (d.artistHeart) return { type: "artist", id: d.artistHeart };
-    if (d.heartPlaylist) return { type: "playlist", id: d.heartPlaylist };
-    if (d.action === "toggle-favorite-album" && d.albumId) return { type: "album", id: d.albumId };
-    return null;
-  }
-
-  static get SELECTOR() {
-    return [
-      "[data-heart-type][data-heart-id]",
-      "[data-fav-song]",
-      "[data-artist-heart]",
-      "[data-heart-playlist]",
-      '[data-action="toggle-favorite-album"][data-album-id]',
-    ].join(",");
-  }
-
-  bindAll(root = document) {
-    if (root instanceof HTMLElement && root.matches?.(HeartButtonManager.SELECTOR)) {
-      this.bindOne(root);
-    }
-    const els = root.querySelectorAll ? root.querySelectorAll(HeartButtonManager.SELECTOR) : [];
-    els.forEach((el) => this.bindOne(el));
-  }
-
-  bindOne(el) {
-    const info = HeartButtonManager.describe(el);
-    if (!info || info.id == null || info.id === "") return;
-
-    const existing = this.instances.get(el);
-    if (existing) {
-      if (existing.type === info.type && existing.id === String(info.id)) {
-        existing.sync();
-        return;
+  bindings = {
+    all: (root = document) => {
+      if (root instanceof HTMLElement && root.matches?.(HeartButtonManager.selectors)) {
+        this.bindings.one(root);
       }
-      existing.destroy();
-    }
 
-    this.instances.set(el, new HeartButton(el, info.type, info.id, this));
-  }
+      const elements = root.querySelectorAll
+        ? root.querySelectorAll(HeartButtonManager.selectors)
+        : [];
 
-  syncEntity(type, id) {
-    for (const hb of this.instances.values()) {
-      if (hb.type === type && hb.id === id) hb.sync();
-    }
-  }
+      elements.forEach((el) => this.bindings.one(el));
+    },
 
-  syncAll() {
-    for (const hb of this.instances.values()) hb.sync();
-  }
+    one: (el) => {
+      const info = HeartButtonManager.describe(el);
+      if (!info || info.id == null || info.id === "") return;
+
+      const existing = this.instances.get(el);
+
+      if (existing) {
+        if (existing.type === info.type && existing.id === String(info.id)) {
+          existing.sync();
+          return;
+        }
+
+        existing.destroy();
+      }
+
+      this.instances.set(el, new HeartButton(el, info.type, info.id, this));
+    },
+
+    syncEntity: (type, id) => {
+      for (const button of this.instances.values()) {
+        if (button.type === type && button.id === id) button.sync();
+      }
+    },
+
+    syncAll: () => {
+      for (const button of this.instances.values()) button.sync();
+    },
+  };
+
+  bindAll(root) { return this.bindings.all(root); }
+  bindOne(el) { return this.bindings.one(el); }
+  syncEntity(type, id) { return this.bindings.syncEntity(type, id); }
+  syncAll() { return this.bindings.syncAll(); }
 
   async toggle(type, id) {
     const sid = String(id);
     const next = !this.store.is(type, sid);
+
     await this.store.set(type, sid, next);
   }
 
@@ -1595,32 +1621,24 @@ class HeartButtonManager {
   }
 
   prune() {
-    for (const hb of [...this.instances.values()]) {
-      if (!hb.el.isConnected) hb.destroy();
+    for (const button of [...this.instances.values()]) {
+      if (!button.el.isConnected) button.destroy();
     }
   }
 
   destroy() {
     this.observer.disconnect();
-    for (const hb of [...this.instances.values()]) hb.destroy();
+
+    for (const button of [...this.instances.values()]) button.destroy();
     this.instances.clear();
   }
 
-  /** Set a favourite and broadcast the change to every heart. */
   async set(type, id, value) {
     await this.store.set(type, id, value);
     this.notify(type, id);
   }
 }
 
-// ////////////////////////////////////////////////////////////////////////
-// Playlists
-// ////////////////////////////////////////////////////////////////////////
-
-/**
- * Persisted favourites (songs, artists, albums, playlists) plus playlist
- * CRUD, dialogs and the playlist picker used by the song menu.
- */
 class FavoritesPlaylistsManager {
   constructor(state) {
     this.state = state;
@@ -1637,6 +1655,7 @@ class FavoritesPlaylistsManager {
   toast(options) {
     const popups = this.popups;
     if (!popups) return;
+
     popups.toast({
       type: options.type || "info",
       message: options.message,
@@ -1645,332 +1664,358 @@ class FavoritesPlaylistsManager {
     });
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Favourite songs
-  // //////////////////////////////////////////////////////////////////////
-  /** Favourite songs — the session state is the source of truth. */
-  isSong(id) {
-    return this.state.favoriteSongs.some((sid) => String(sid) === String(id));
-  }
+  owners = {
+    songs: () => this.state.favoriteSongs,
+    artists: () => this.state.favoriteArtists,
+    albums: () => this.state.favoriteAlbums,
+    playlists: () => {
+      this.state.favoritePlaylists = this.state.favoritePlaylists || [];
+      return this.state.favoritePlaylists;
+    },
+  };
 
-  toggleSong(song) {
-    const id = String(song.id);
-    const idx = this.state.favoriteSongs.findIndex((sid) => String(sid) === id);
+  songs = {
+    is: (id) => this.state.favoriteSongs.some((songId) => String(songId) === String(id)),
 
-    if (idx >= 0) {
-      this.state.favoriteSongs.splice(idx, 1);
-      this.toast({
-        message: `Removed "${song.title}" from favorites`,
-        onUndo: () => {
-          if (!this.isSong(id)) {
+    toggle: (song) => {
+      const id = String(song.id);
+      const index = this.state.favoriteSongs.findIndex((songId) => String(songId) === id);
+
+      if (index >= 0) {
+        this.state.favoriteSongs.splice(index, 1);
+
+        this.toast({
+          message: `Removed "${song.title}" from favorites`,
+          onUndo: () => {
+            if (this.songs.is(id)) return;
+
             this.state.favoriteSongs.push(id);
             this.state.persist();
             this.ui?.render();
             if (this.state.isDrawerOpen) this.ui?.updateFullPlayer();
-          }
-        },
-      });
-    } else {
-      this.state.favoriteSongs.push(id);
-      this.toast({
-        message: `Added "${song.title}" to favorites`,
-        onUndo: () => {
-          const i = this.state.favoriteSongs.findIndex((sid) => String(sid) === id);
-          if (i >= 0) {
-            this.state.favoriteSongs.splice(i, 1);
+          },
+        });
+      } else {
+        this.state.favoriteSongs.push(id);
+
+        this.toast({
+          message: `Added "${song.title}" to favorites`,
+          onUndo: () => {
+            const target = this.state.favoriteSongs.findIndex((songId) => String(songId) === id);
+            if (target < 0) return;
+
+            this.state.favoriteSongs.splice(target, 1);
             this.state.persist();
             this.ui?.render();
             if (this.state.isDrawerOpen) this.ui?.updateFullPlayer();
-          }
-        },
-      });
-    }
+          },
+        });
+      }
 
-    this.state.persist();
-    if (this.state.isDrawerOpen) this.ui?.updateFullPlayer();
-    window.dispatchEvent(
-      new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type: "song", id } })
-    );
-  }
+      this.state.persist();
+      if (this.state.isDrawerOpen) this.ui?.updateFullPlayer();
 
-  // //////////////////////////////////////////////////////////////////////
-  // Favourite artists
-  // //////////////////////////////////////////////////////////////////////
-  /** Favourite artists. */
-  isArtist(id) {
-    return this.state.favoriteArtists.some((aid) => String(aid) === String(id));
-  }
+      window.dispatchEvent(
+        new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type: "song", id } })
+      );
+    },
+  };
 
-  toggleArtist(id) {
-    const sid = String(id);
-    const idx = this.state.favoriteArtists.findIndex((aid) => String(aid) === sid);
-    const artist = this.state.getArtistById(id);
-    const name = artist?.artist || "Artist";
+  artists = {
+    is: (id) => this.state.favoriteArtists.some((artistId) => String(artistId) === String(id)),
 
-    if (idx >= 0) {
-      this.state.favoriteArtists.splice(idx, 1);
-      this.toast({
-        message: `Removed ${name} from favorite artists`,
-        onUndo: () => {
-          if (!this.isArtist(id)) {
+    toggle: (id) => {
+      const sid = String(id);
+      const index = this.state.favoriteArtists.findIndex((artistId) => String(artistId) === sid);
+      const artist = this.state.getArtistById(id);
+      const name = artist?.artist || "Artist";
+
+      if (index >= 0) {
+        this.state.favoriteArtists.splice(index, 1);
+
+        this.toast({
+          message: `Removed ${name} from favorite artists`,
+          onUndo: () => {
+            if (this.artists.is(id)) return;
+
             this.state.favoriteArtists.push(sid);
             this.state.persist();
             this.ui?.render();
-          }
-        },
-      });
-    } else {
-      this.state.favoriteArtists.push(sid);
-      this.toast({
-        message: `Added ${name} to favorite artists`,
-        onUndo: () => {
-          const i = this.state.favoriteArtists.findIndex((aid) => String(aid) === sid);
-          if (i >= 0) {
-            this.state.favoriteArtists.splice(i, 1);
+          },
+        });
+      } else {
+        this.state.favoriteArtists.push(sid);
+
+        this.toast({
+          message: `Added ${name} to favorite artists`,
+          onUndo: () => {
+            const target = this.state.favoriteArtists.findIndex(
+              (artistId) => String(artistId) === sid
+            );
+            if (target < 0) return;
+
+            this.state.favoriteArtists.splice(target, 1);
             this.state.persist();
             this.ui?.render();
-          }
-        },
-      });
-    }
+          },
+        });
+      }
 
-    this.state.persist();
-    window.dispatchEvent(
-      new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type: "artist", id: sid } })
-    );
-    this.ui?.render();
-  }
+      this.state.persist();
 
-  // //////////////////////////////////////////////////////////////////////
-  // Favourite albums
-  // //////////////////////////////////////////////////////////////////////
-  /** Favourite albums. */
-  isAlbum(id) {
-    return this.state.favoriteAlbums.some((aid) => String(aid) === String(id));
-  }
+      window.dispatchEvent(
+        new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type: "artist", id: sid } })
+      );
 
-  toggleAlbum(id) {
-    const sid = String(id);
-    const idx = this.state.favoriteAlbums.findIndex((aid) => String(aid) === sid);
-    const album = this.state.getAlbumById(id);
-    const name = album?.album || "Album";
+      this.ui?.render();
+    },
+  };
 
-    if (idx >= 0) {
-      this.state.favoriteAlbums.splice(idx, 1);
-      this.toast({
-        message: `Removed ${name} from favorite albums`,
-        onUndo: () => {
-          if (!this.isAlbum(id)) {
+  albums = {
+    is: (id) => this.state.favoriteAlbums.some((albumId) => String(albumId) === String(id)),
+
+    toggle: (id) => {
+      const sid = String(id);
+      const index = this.state.favoriteAlbums.findIndex((albumId) => String(albumId) === sid);
+      const album = this.state.getAlbumById(id);
+      const name = album?.album || "Album";
+
+      if (index >= 0) {
+        this.state.favoriteAlbums.splice(index, 1);
+
+        this.toast({
+          message: `Removed ${name} from favorite albums`,
+          onUndo: () => {
+            if (this.albums.is(id)) return;
+
             this.state.favoriteAlbums.push(sid);
             this.state.persist();
             this.ui?.render();
             if (this.state.isDrawerOpen) this.ui?.updateFullPlayer();
-          }
-        },
-      });
-    } else {
-      this.state.favoriteAlbums.push(sid);
-      this.toast({
-        message: `Added ${name} to favorite albums`,
-        onUndo: () => {
-          const i = this.state.favoriteAlbums.findIndex((aid) => String(aid) === sid);
-          if (i >= 0) {
-            this.state.favoriteAlbums.splice(i, 1);
+          },
+        });
+      } else {
+        this.state.favoriteAlbums.push(sid);
+
+        this.toast({
+          message: `Added ${name} to favorite albums`,
+          onUndo: () => {
+            const target = this.state.favoriteAlbums.findIndex(
+              (albumId) => String(albumId) === sid
+            );
+            if (target < 0) return;
+
+            this.state.favoriteAlbums.splice(target, 1);
             this.state.persist();
             this.ui?.render();
             if (this.state.isDrawerOpen) this.ui?.updateFullPlayer();
-          }
-        },
-      });
-    }
+          },
+        });
+      }
 
-    this.state.persist();
-    if (this.state.isDrawerOpen) this.ui?.updateFullPlayer();
-    window.dispatchEvent(
-      new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type: "album", id: sid } })
-    );
-  }
+      this.state.persist();
+      if (this.state.isDrawerOpen) this.ui?.updateFullPlayer();
 
-  // //////////////////////////////////////////////////////////////////////
-  // Favourite playlists
-  // //////////////////////////////////////////////////////////////////////
-  /** Favourite playlists. */
-  isPlaylist(id) {
-    return (this.state.favoritePlaylists || []).some((pid) => String(pid) === String(id));
-  }
+      window.dispatchEvent(
+        new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type: "album", id: sid } })
+      );
+    },
+  };
 
-  togglePlaylist(id) {
-    const pid = String(id);
-    this.state.favoritePlaylists = this.state.favoritePlaylists || [];
-    const idx = this.state.favoritePlaylists.findIndex((x) => String(x) === pid);
-    const playlist = this.getPlaylist(pid);
-    const name = playlist?.name || "Playlist";
+  playlists = {
+    is: (id) => this.owners.playlists().some((playlistId) => String(playlistId) === String(id)),
 
-    if (idx >= 0) {
-      this.state.favoritePlaylists.splice(idx, 1);
-      this.toast({
-        message: `Removed ${name} from favorites`,
-        onUndo: () => {
-          if (!this.isPlaylist(pid)) {
-            this.state.favoritePlaylists.push(pid);
+    toggle: (id) => {
+      const pid = String(id);
+      const list = this.owners.playlists();
+      const index = list.findIndex((value) => String(value) === pid);
+      const playlist = this.playlists.get(pid);
+      const name = playlist?.name || "Playlist";
+
+      if (index >= 0) {
+        list.splice(index, 1);
+
+        this.toast({
+          message: `Removed ${name} from favorites`,
+          onUndo: () => {
+            if (this.playlists.is(pid)) return;
+
+            this.owners.playlists().push(pid);
             this.state.persist();
             this.ui?.render();
-          }
-        },
-      });
-    } else {
-      this.state.favoritePlaylists.push(pid);
-      this.toast({
-        message: `Added ${name} to favorites`,
-        onUndo: () => {
-          const i = this.state.favoritePlaylists.findIndex((x) => String(x) === pid);
-          if (i >= 0) {
-            this.state.favoritePlaylists.splice(i, 1);
+          },
+        });
+      } else {
+        list.push(pid);
+
+        this.toast({
+          message: `Added ${name} to favorites`,
+          onUndo: () => {
+            const own = this.owners.playlists();
+            const target = own.findIndex((value) => String(value) === pid);
+            if (target < 0) return;
+
+            own.splice(target, 1);
             this.state.persist();
             this.ui?.render();
-          }
-        },
-      });
-    }
+          },
+        });
+      }
 
-    this.state.persist();
-    window.dispatchEvent(
-      new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type: "playlist", id: pid } })
-    );
-  }
+      this.state.persist();
 
-  // //////////////////////////////////////////////////////////////////////
-  // Playlist CRUD
-  // //////////////////////////////////////////////////////////////////////
-  getPlaylist(id) {
-    const sid = String(id);
-    return this.state.playlists.find((p) => String(p.id) === sid);
-  }
+      window.dispatchEvent(
+        new CustomEvent(Events.FAVORITES_CHANGED, { detail: { type: "playlist", id: pid } })
+      );
+    },
 
-  createPlaylist({ name, description = "", tags = [] } = {}) {
-    const playlist = {
-      id: Utils.newId("pl"),
-      name: name || "Unnamed Playlist",
-      description,
-      tags: Array.isArray(tags) ? tags : [],
-      songs: [],
-    };
-    this.state.playlists.push(playlist);
-    this.state.persist();
-    return playlist;
-  }
+    get: (id) => {
+      const sid = String(id);
+      return this.state.playlists.find((playlist) => String(playlist.id) === sid);
+    },
 
-  renamePlaylist(id, newName) {
-    const playlist = this.getPlaylist(id);
-    if (!playlist || !newName.trim()) return false;
-    playlist.name = newName.trim();
-    this.state.persist();
-    return true;
-  }
+    create: ({ name, description = "", tags = [] } = {}) => {
+      const playlist = {
+        id: Utils.newId("pl"),
+        name: name || "Unnamed Playlist",
+        description,
+        tags: Array.isArray(tags) ? tags : [],
+        songs: [],
+      };
 
-  updateDesc(id, description) {
-    const playlist = this.getPlaylist(id);
-    if (!playlist) return false;
-    playlist.description = description;
-    this.state.persist();
-    return true;
-  }
+      this.state.playlists.push(playlist);
+      this.state.persist();
 
-  updateTags(id, tags) {
-    const playlist = this.getPlaylist(id);
-    if (!playlist) return false;
-    playlist.tags = Array.isArray(tags) ? tags : [];
-    this.state.persist();
-    return true;
-  }
+      return playlist;
+    },
 
-  deletePlaylist(id) {
-    const playlist = this.getPlaylist(id);
-    if (!playlist) return false;
+    rename: (id, newName) => {
+      const playlist = this.playlists.get(id);
+      if (!playlist || !newName.trim()) return false;
 
-    const name = playlist.name;
-    this.state.playlists = this.state.playlists.filter((p) => String(p.id) !== String(id));
-    this.state.persist();
+      playlist.name = newName.trim();
+      this.state.persist();
 
-    if (this.popups) this.popups.toast({ type: "success", message: `Playlist "${name}" deleted` });
-    return true;
-  }
+      return true;
+    },
 
-  reorderSongs(id, newOrder) {
-    const playlist = this.getPlaylist(id);
-    if (!playlist || !Array.isArray(newOrder)) return false;
-    playlist.songs = newOrder.map((sid) => String(sid));
-    this.state.persist();
-    return true;
-  }
+    describe: (id, description) => {
+      const playlist = this.playlists.get(id);
+      if (!playlist) return false;
 
-  removeSongFromPlaylist(playlistId, songId) {
-    const playlist = this.getPlaylist(playlistId);
-    if (!playlist) return false;
+      playlist.description = description;
+      this.state.persist();
 
-    const sid = String(songId);
-    const before = [...playlist.songs];
-    const song = this.state.getSongById(sid);
+      return true;
+    },
 
-    playlist.songs = playlist.songs.filter((id) => String(id) !== sid);
-    this.state.persist();
+    tag: (id, tags) => {
+      const playlist = this.playlists.get(id);
+      if (!playlist) return false;
 
-    if (song) {
-      this.toast({
-        message: `Removed "${song.title}" from ${playlist.name}`,
-        onUndo: () => {
-          playlist.songs = before;
-          this.state.persist();
-          if (
-            this.ui?.state?.currentPage === "editPlaylist" &&
-            this.ui.state.editingPlaylistId === playlistId
-          ) {
-            this.ui.render();
-          }
-        },
-      });
-    }
-    return true;
-  }
+      playlist.tags = Array.isArray(tags) ? tags : [];
+      this.state.persist();
 
-  addSongToPlaylist(playlistId, songId) {
-    const playlist = this.getPlaylist(playlistId);
-    const sid = String(songId);
-    if (!playlist || playlist.songs.some((id) => String(id) === sid)) return false;
+      return true;
+    },
 
-    const song = this.state.getSongById(sid);
-    playlist.songs.push(sid);
-    this.state.persist();
+    remove: (id) => {
+      const playlist = this.playlists.get(id);
+      if (!playlist) return false;
 
-    if (song) {
-      this.toast({
-        message: `Added "${song.title}" to ${playlist.name}`,
-        onUndo: () => {
-          playlist.songs = playlist.songs.filter((id) => String(id) !== sid);
-          this.state.persist();
-          this.ui?.render();
-        },
-      });
-    }
-    return true;
-  }
+      const name = playlist.name;
+      this.state.playlists = this.state.playlists.filter(
+        (entry) => String(entry.id) !== String(id)
+      );
+      this.state.persist();
 
-  // //////////////////////////////////////////////////////////////////////
-  // Playlist dialogs and previews
-  // //////////////////////////////////////////////////////////////////////
-  openModal() {
-    const popups = this.popups;
-    if (!popups) return;
+      if (this.popups) {
+        this.popups.toast({ type: "success", message: `Playlist "${name}" deleted` });
+      }
 
-    const content = document.createElement("div");
-    content.className = "popups-playlist-list";
+      return true;
+    },
 
-    content.innerHTML = this.state.playlists.length
-      ? this.state.playlists
-          .map(
-            (playlist) => `
+    reorder: (id, newOrder) => {
+      const playlist = this.playlists.get(id);
+      if (!playlist || !Array.isArray(newOrder)) return false;
+
+      playlist.songs = newOrder.map((songId) => String(songId));
+      this.state.persist();
+
+      return true;
+    },
+
+    removeSong: (playlistId, songId) => {
+      const playlist = this.playlists.get(playlistId);
+      if (!playlist) return false;
+
+      const sid = String(songId);
+      const before = [...playlist.songs];
+      const song = this.state.getSongById(sid);
+
+      playlist.songs = playlist.songs.filter((id) => String(id) !== sid);
+      this.state.persist();
+
+      if (song) {
+        this.toast({
+          message: `Removed "${song.title}" from ${playlist.name}`,
+          onUndo: () => {
+            playlist.songs = before;
+            this.state.persist();
+
+            if (
+              this.ui?.state?.currentPage === "editPlaylist" &&
+              this.ui.state.editingPlaylistId === playlistId
+            ) {
+              this.ui.render();
+            }
+          },
+        });
+      }
+
+      return true;
+    },
+
+    addSong: (playlistId, songId) => {
+      const playlist = this.playlists.get(playlistId);
+      const sid = String(songId);
+      if (!playlist || playlist.songs.some((id) => String(id) === sid)) return false;
+
+      const song = this.state.getSongById(sid);
+
+      playlist.songs.push(sid);
+      this.state.persist();
+
+      if (song) {
+        this.toast({
+          message: `Added "${song.title}" to ${playlist.name}`,
+          onUndo: () => {
+            playlist.songs = playlist.songs.filter((id) => String(id) !== sid);
+            this.state.persist();
+            this.ui?.render();
+          },
+        });
+      }
+
+      return true;
+    },
+  };
+
+  views = {
+    modal: () => {
+      const popups = this.popups;
+      if (!popups) return;
+
+      const content = document.createElement("div");
+      content.className = "popups-playlist-list";
+
+      content.innerHTML = this.state.playlists.length
+        ? this.state.playlists
+            .map(
+              (playlist) => `
       <div class="popups-playlist-row" data-action="view" data-id="${Utils.esc(playlist.id)}">
-        <div class="popups-playlist-cover">${this.coverPreview(playlist, 40)}</div>
+        <div class="popups-playlist-cover">${this.views.cover(playlist, 40)}</div>
         <div class="popups-playlist-info">
           <p class="popups-playlist-name">${Utils.esc(playlist.name)}</p>
           <p class="popups-playlist-meta">${playlist.songs.length} songs</p>
@@ -1985,103 +2030,106 @@ class FavoritesPlaylistsManager {
         </div>
       </div>
     `
-          )
-          .join("")
-      : `<p class="popups-empty">No playlists yet.</p>`;
+            )
+            .join("")
+        : `<p class="popups-empty">No playlists yet.</p>`;
 
-    const modal = popups.modal({
-      title: "Your Playlists",
-      size: "md",
-      content,
-      closable: true,
-      actions: [{ label: "Create New Playlist", action: "create", type: "primary" }],
-      onAction: (action) => {
-        if (action === "create") this.createNewPlaylist();
-      },
-    });
+      const modal = popups.modal({
+        title: "Your Playlists",
+        size: "md",
+        content,
+        closable: true,
+        actions: [{ label: "Create New Playlist", action: "create", type: "primary" }],
+        onAction: (action) => {
+          if (action === "create") this.views.create();
+        },
+      });
 
-    content.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-action]");
-      if (!btn) return;
-      e.stopPropagation();
+      content.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-action]");
+        if (!button) return;
 
-      const id = btn.dataset.id;
-      const action = btn.dataset.action;
+        event.stopPropagation();
 
-      if (action === "view") {
-        modal.hide();
-        this.ui?.navigate("playlists");
-        this.state.selectedPlaylistName = this.getPlaylist(id)?.name || null;
-        this.ui?.render();
-      } else if (action === "edit") {
-        modal.hide();
-        this.editPlaylist(id);
-      } else if (action === "delete") {
-        modal.hide();
-        this.confirmDelete(id);
+        const id = button.dataset.id;
+        const action = button.dataset.action;
+
+        if (action === "view") {
+          modal.hide();
+          this.ui?.navigate("playlists");
+          this.state.selectedPlaylistName = this.playlists.get(id)?.name || null;
+          this.ui?.render();
+        } else if (action === "edit") {
+          modal.hide();
+          this.views.edit(id);
+        } else if (action === "delete") {
+          modal.hide();
+          this.views.confirm(id);
+        }
+      });
+    },
+
+    cover: (playlist, size = 40) => {
+      const state = this.state;
+      const songs = playlist.songs
+        .map((songId) => state.getSongById(songId))
+        .filter(Boolean)
+        .slice(0, 4);
+
+      if (!songs.length) {
+        return `<div class="popups-cover-empty" style="width:${size}px;height:${size}px">${this.views.icon(Math.round(size * 0.5))}</div>`;
       }
-    });
-  }
 
-  coverPreview(playlist, size = 40) {
-    const state = this.state;
-    const songs = playlist.songs
-      .map((sid) => state.getSongById(sid))
-      .filter(Boolean)
-      .slice(0, 4);
+      if (songs.length === 1) {
+        return `<img src="${songs[0].coverUrl}" width="${size}" height="${size}" class="popups-cover-img">`;
+      }
 
-    if (!songs.length) {
-      return `<div class="popups-cover-empty" style="width:${size}px;height:${size}px">${this.playlistIcon(Math.round(size * 0.5))}</div>`;
-    }
-    if (songs.length === 1) {
-      return `<img src="${songs[0].coverUrl}" width="${size}" height="${size}" class="popups-cover-img">`;
-    }
-
-    return `
+      return `
       <div class="popups-cover-mosaic" style="width:${size}px;height:${size}px">
         ${Array.from({ length: 4 })
-          .map((_, i) =>
-            songs[i]
-              ? `<img src="${songs[i].coverUrl}" class="popups-cover-quarter">`
+          .map((_, index) =>
+            songs[index]
+              ? `<img src="${songs[index].coverUrl}" class="popups-cover-quarter">`
               : `<div class="popups-cover-quarter popups-cover-quarter-empty"></div>`
           )
           .join("")}
       </div>
     `;
-  }
+    },
 
-  playlistIcon(size = 24) {
-    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l10 9-10 9-10-9 10-9z"/></svg>`;
-  }
+    icon: (size = 24) =>
+      `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l10 9-10 9-10-9 10-9z"/></svg>`,
 
-  confirmDelete(id) {
-    const playlist = this.getPlaylist(id);
-    if (!playlist) return;
+    confirm: (id) => {
+      const playlist = this.playlists.get(id);
+      if (!playlist) return;
 
-    this.popups.dialog({
-      title: "Delete Playlist?",
-      message: `Are you sure you want to delete "${playlist.name}"? This cannot be undone.`,
-      dangerous: true,
-      confirmLabel: "Delete",
-      cancelLabel: "Cancel",
-      onConfirm: () => {
-        this.deletePlaylist(id);
-        if (this.state.selectedPlaylistName === playlist.name) {
-          this.state.selectedPlaylistName = null;
-          this.state.selectedPlaylistId = null;
-        }
-        this.ui?.render();
-      },
-    });
-  }
+      this.popups.dialog({
+        title: "Delete Playlist?",
+        message: `Are you sure you want to delete "${playlist.name}"? This cannot be undone.`,
+        dangerous: true,
+        confirmLabel: "Delete",
+        cancelLabel: "Cancel",
+        onConfirm: () => {
+          this.playlists.remove(id);
 
-  createNewPlaylist() {
-    const popups = this.popups;
-    if (!popups) return;
+          if (this.state.selectedPlaylistName === playlist.name) {
+            this.state.selectedPlaylistName = null;
+            this.state.selectedPlaylistId = null;
+          }
 
-    const wrap = document.createElement("div");
-    wrap.className = "popups-form";
-    wrap.innerHTML = `
+          this.ui?.render();
+        },
+      });
+    },
+
+    create: () => {
+      const popups = this.popups;
+      if (!popups) return;
+
+      const wrap = document.createElement("div");
+      wrap.className = "popups-form";
+      wrap.innerHTML = `
       <div class="popups-field">
         <label for="new-pl-name">Playlist name</label>
         <input type="text" id="new-pl-name" class="popups-input" placeholder="e.g. Late Night Drive" autocomplete="off" maxlength="80">
@@ -2097,109 +2145,114 @@ class FavoritesPlaylistsManager {
       </div>
     `;
 
-    const tagInput = wrap.querySelector("#new-pl-tags");
-    const tagList = wrap.querySelector("#new-pl-tag-list");
-    const tags = [];
+      const tagInput = wrap.querySelector("#new-pl-tags");
+      const tagList = wrap.querySelector("#new-pl-tag-list");
+      const tags = [];
 
-    const renderTags = () => {
-      tagList.innerHTML = tags
-        .map(
-          (t) => `
-        <span class="popups-tag-chip" data-tag="${Utils.esc(t)}">
-          ${Utils.esc(t)}
-          <button type="button" class="popups-tag-remove" data-tag="${Utils.esc(t)}">×</button>
+      const renderTags = () => {
+        tagList.innerHTML = tags
+          .map(
+            (tag) => `
+        <span class="popups-tag-chip" data-tag="${Utils.esc(tag)}">
+          ${Utils.esc(tag)}
+          <button type="button" class="popups-tag-remove" data-tag="${Utils.esc(tag)}">×</button>
         </span>
       `
-        )
-        .join("");
-    };
+          )
+          .join("");
+      };
 
-    tagInput.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter") return;
-      e.preventDefault();
+      tagInput.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
 
-      const raw = tagInput.value.trim();
-      if (!raw) return;
+        const raw = tagInput.value.trim();
+        if (!raw) return;
 
-      const vals = raw.split(/[,;]/).map((s) => s.trim()).filter(Boolean);
-      vals.forEach((value) => {
-        if (!tags.includes(value) && tags.length < 8) tags.push(value);
+        const values = raw.split(/[,;]/).map((value) => value.trim()).filter(Boolean);
+
+        values.forEach((value) => {
+          if (!tags.includes(value) && tags.length < 8) tags.push(value);
+        });
+
+        tagInput.value = "";
+        renderTags();
       });
 
-      tagInput.value = "";
-      renderTags();
-    });
+      tagList.addEventListener("click", (event) => {
+        const button = event.target.closest(".popups-tag-remove");
+        if (!button) return;
 
-    tagList.addEventListener("click", (e) => {
-      const btn = e.target.closest(".popups-tag-remove");
-      if (!btn) return;
+        const tag = button.dataset.tag;
+        const index = tags.indexOf(tag);
 
-      const tag = btn.dataset.tag;
-      const i = tags.indexOf(tag);
-      if (i >= 0) tags.splice(i, 1);
-      renderTags();
-    });
+        if (index >= 0) tags.splice(index, 1);
+        renderTags();
+      });
 
-    const nameInput = wrap.querySelector("#new-pl-name");
+      const nameInput = wrap.querySelector("#new-pl-name");
 
-    const modal = popups.modal({
-      title: "Create Playlist",
-      size: "sm",
-      content: wrap,
-      closable: true,
-      actions: [
-        { label: "Cancel", action: "cancel", type: "secondary" },
-        { label: "Create", action: "create", type: "primary" },
-      ],
-      onAction: (action) => {
-        if (action !== "create") return;
-
-        const name = nameInput.value.trim();
-        if (!name) {
-          popups.toast({ type: "warning", message: "Please enter a playlist name" });
-          return;
-        }
-
-        const description = wrap.querySelector("#new-pl-desc").value.trim();
-        this.createPlaylist({ name, description, tags: [...tags] });
-        popups.toast({ type: "success", message: `Playlist "${name}" created` });
-        this.ui?.render();
-      },
-    });
-
-    setTimeout(() => nameInput.focus(), 50);
-  }
-
-  editPlaylist(id) {
-    if (!this.ui) return;
-    this.state.editingPlaylistId = id;
-    this.state.selectedPlaylistName = this.getPlaylist(id)?.name || null;
-    this.ui.navigate("editPlaylist");
-    history.pushState(null, "", `/playlist/${id}/edit`);
-  }
-
-  addToPlaylistModal(song) {
-    const popups = this.popups;
-    if (!popups) return;
-
-    if (!this.state.playlists.length) {
       popups.modal({
-        title: "Add to Playlist",
+        title: "Create Playlist",
         size: "sm",
-        content: `<p class="popups-empty">You don't have any playlists yet.</p>`,
-        actions: [{ label: "Create Playlist", action: "create", type: "primary" }],
+        content: wrap,
+        closable: true,
+        actions: [
+          { label: "Cancel", action: "cancel", type: "secondary" },
+          { label: "Create", action: "create", type: "primary" },
+        ],
         onAction: (action) => {
-          if (action === "create") this.createNewPlaylist();
+          if (action !== "create") return;
+
+          const name = nameInput.value.trim();
+
+          if (!name) {
+            popups.toast({ type: "warning", message: "Please enter a playlist name" });
+            return;
+          }
+
+          const description = wrap.querySelector("#new-pl-desc").value.trim();
+
+          this.playlists.create({ name, description, tags: [...tags] });
+          popups.toast({ type: "success", message: `Playlist "${name}" created` });
+          this.ui?.render();
         },
       });
-      return;
-    }
 
-    const content = document.createElement("div");
-    content.className = "popups-add-to-playlist";
+      setTimeout(() => nameInput.focus(), 50);
+    },
 
-    const songHeader = song
-      ? `
+    edit: (id) => {
+      if (!this.ui) return;
+
+      this.state.editingPlaylistId = id;
+      this.state.selectedPlaylistName = this.playlists.get(id)?.name || null;
+      this.ui.navigate("editPlaylist");
+      history.pushState(null, "", `/playlist/${id}/edit`);
+    },
+
+    add: (song) => {
+      const popups = this.popups;
+      if (!popups) return;
+
+      if (!this.state.playlists.length) {
+        popups.modal({
+          title: "Add to Playlist",
+          size: "sm",
+          content: `<p class="popups-empty">You don't have any playlists yet.</p>`,
+          actions: [{ label: "Create Playlist", action: "create", type: "primary" }],
+          onAction: (action) => {
+            if (action === "create") this.views.create();
+          },
+        });
+        return;
+      }
+
+      const content = document.createElement("div");
+      content.className = "popups-add-to-playlist";
+
+      const songHeader = song
+        ? `
       <div class="popups-song-context">
         <img src="${song.coverUrl || Config.DEFAULT_COVER}" class="popups-song-context-thumb" alt="">
         <div class="popups-song-context-info">
@@ -2208,13 +2261,13 @@ class FavoritesPlaylistsManager {
         </div>
       </div>
     `
-      : "";
+        : "";
 
-    const list = this.state.playlists
-      .map(
-        (playlist) => `
+      const list = this.state.playlists
+        .map(
+          (playlist) => `
       <button class="popups-playlist-row" data-action="add" data-id="${Utils.esc(playlist.id)}">
-        <div class="popups-playlist-cover">${this.coverPreview(playlist, 44)}</div>
+        <div class="popups-playlist-cover">${this.views.cover(playlist, 44)}</div>
         <div class="popups-playlist-info">
           <p class="popups-playlist-name">${Utils.esc(playlist.name)}</p>
           <p class="popups-playlist-meta">${playlist.songs.length} songs</p>
@@ -2222,44 +2275,71 @@ class FavoritesPlaylistsManager {
         ${playlist.songs.some((sid) => String(sid) === String(song?.id)) ? `<span class="popups-in-list-badge">In playlist</span>` : ""}
       </button>
     `
-      )
-      .join("");
+        )
+        .join("");
 
-    content.innerHTML = songHeader + `<div class="popups-playlist-list">${list}</div>`;
+      content.innerHTML = songHeader + `<div class="popups-playlist-list">${list}</div>`;
 
-    const modal = popups.modal({
-      title: song ? `Add to Playlist` : "Select Playlist",
-      size: "sm",
-      content,
-      closable: true,
-      actions: [{ label: "Create New", action: "create", type: "secondary" }],
-      onAction: (action) => {
-        if (action === "create") {
+      const modal = popups.modal({
+        title: song ? `Add to Playlist` : "Select Playlist",
+        size: "sm",
+        content,
+        closable: true,
+        actions: [{ label: "Create New", action: "create", type: "secondary" }],
+        onAction: (action) => {
+          if (action !== "create") return;
+
           modal.hide();
-          this.createNewPlaylist();
+          this.views.create();
+        },
+      });
+
+      content.addEventListener("click", (event) => {
+        const button = event.target.closest('[data-action="add"]');
+        if (!button) return;
+
+        event.stopPropagation();
+
+        const playlistId = button.dataset.id;
+        const playlist = this.playlists.get(playlistId);
+        if (!playlist || !song) return;
+
+        if (playlist.songs.some((sid) => String(sid) === String(song.id))) {
+          popups.toast({
+            type: "warning",
+            message: `"${song.title}" is already in ${playlist.name}`,
+          });
+          return;
         }
-      },
-    });
 
-    content.addEventListener("click", (e) => {
-      const btn = e.target.closest('[data-action="add"]');
-      if (!btn) return;
-      e.stopPropagation();
+        this.playlists.addSong(playlistId, song.id);
+        modal.hide();
+      });
+    },
+  };
 
-      const plId = btn.dataset.id;
-      const playlist = this.getPlaylist(plId);
-      if (!playlist || !song) return;
-
-      if (playlist.songs.some((sid) => String(sid) === String(song.id))) {
-        popups.toast({
-          type: "warning",
-          message: `"${song.title}" is already in ${playlist.name}`,
-        });
-        return;
-      }
-
-      this.addSongToPlaylist(plId, song.id);
-      modal.hide();
-    });
-  }
+  isSong(id) { return this.songs.is(id); }
+  toggleSong(song) { return this.songs.toggle(song); }
+  isArtist(id) { return this.artists.is(id); }
+  toggleArtist(id) { return this.artists.toggle(id); }
+  isAlbum(id) { return this.albums.is(id); }
+  toggleAlbum(id) { return this.albums.toggle(id); }
+  isPlaylist(id) { return this.playlists.is(id); }
+  togglePlaylist(id) { return this.playlists.toggle(id); }
+  getPlaylist(id) { return this.playlists.get(id); }
+  createPlaylist(options) { return this.playlists.create(options); }
+  renamePlaylist(id, newName) { return this.playlists.rename(id, newName); }
+  updateDesc(id, description) { return this.playlists.describe(id, description); }
+  updateTags(id, tags) { return this.playlists.tag(id, tags); }
+  deletePlaylist(id) { return this.playlists.remove(id); }
+  reorderSongs(id, newOrder) { return this.playlists.reorder(id, newOrder); }
+  removeSongFromPlaylist(playlistId, songId) { return this.playlists.removeSong(playlistId, songId); }
+  addSongToPlaylist(playlistId, songId) { return this.playlists.addSong(playlistId, songId); }
+  openModal() { return this.views.modal(); }
+  coverPreview(playlist, size) { return this.views.cover(playlist, size); }
+  playlistIcon(size) { return this.views.icon(size); }
+  confirmDelete(id) { return this.views.confirm(id); }
+  createNewPlaylist() { return this.views.create(); }
+  editPlaylist(id) { return this.views.edit(id); }
+  addToPlaylistModal(song) { return this.views.add(song); }
 }

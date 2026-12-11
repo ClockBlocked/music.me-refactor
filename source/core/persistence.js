@@ -1,10 +1,3 @@
-/**
- * core/persistence.js — Playback persistence
- * ---------------------------------------------------------------------------
- * Restores the last session (song, queue, position, volume, modes) from
- * localStorage and keeps it up to date while the app runs.
- */
-
 class PersistenceManager {
   constructor(state, audioPlayer) {
     this.state = state;
@@ -22,9 +15,6 @@ class PersistenceManager {
     this.bind();
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Restore
-  // //////////////////////////////////////////////////////////////////////
   restore() {
     if (this.hasRestored) return;
     this.hasRestored = true;
@@ -98,9 +88,6 @@ class PersistenceManager {
     } catch {}
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Save
-  // //////////////////////////////////////////////////////////////////////
   bind() {
     const audio = this.audioPlayer.audio;
 
@@ -130,7 +117,6 @@ class PersistenceManager {
     this.wrap("toggleShuffle", () => this.saveMode());
   }
 
-  /** Run `afterHook` after `audioPlayer[methodName]` is called. */
   wrap(methodName, afterHook) {
     const original = this.audioPlayer[methodName];
     if (typeof original !== "function") return;
