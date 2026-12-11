@@ -1,146 +1,143 @@
-/**
- * navigator/routes/artist.js — Artist page
- * ---------------------------------------------------------------------------
- * Renders the artist header, album tabs, hero, track list and similar-artist
- * marquee, then wires the page's own interactions.
- *
- *   Rendering      Shell, header, tabs, hero, metadata, songs, marquee
- *   Data binding   Load the artist + album, then paint and attach events
- *   Interactions   Similar-artist pills, album tabs, scroll-into-view
- *   Sticky tabs    Pin the album bar under the breadcrumbs while scrolling
- */
-
-// /////////////////////////////////////////////////
-// Artist page
-// /////////////////////////////////////////////////
-
-/** Artist page controller (one instance owned by UIManager). */
 class Artists {
+  static settings = {
+    similar: {
+      rows: 3,
+      perRow: 4,
+      directions: [
+        { direction: "left", duration: 40 },
+        { direction: "right", duration: 45 },
+        { direction: "left", duration: 35 },
+      ],
+    },
+    retry: { attempts: 60, delay: 50 },
+    pin: { fallback: 56, offset: 2 },
+    popover: { blur: 8, dim: 0.4, size: 18, minDuration: 250, delay: 60 },
+  };
+
   constructor(ui) {
     this.ui = ui;
-    this.tabsScrollHandler = null;
-    this.tabsRaf = null;
-    this.pinned = false;
   }
 
-  // -----------------------------------------------------------------------
-  // Rendering
-  // -----------------------------------------------------------------------
+  status = {
+    tabsScrollHandler: null,
+    tabsRaf: null,
+    pinned: false,
+  };
 
-  /** Initial shell; data binding fills it once the artist loads. */
-  render() {
-    this.bindWhenReady();
-    return `
+  views = {
+    root: () => document.querySelector('[data-page="artist"]'),
+    shell: () => this.views.root()?.querySelector(".artist-shell"),
+    tabs: () => this.views.root()?.querySelector(".albumTabsBar"),
+    sentinel: () => this.views.root()?.querySelector(".albumTabsSentinel"),
+  };
+
+  markup = {
+    page: () => `
       <div class="artist-page" data-page="artist">
         <div class="artist-shell">
           <div class="artist-loading" style="padding: 4rem 1rem; text-align: center; opacity: 0.7;">Loading artist…</div>
         </div>
       </div>
-    `;
-  }
+    `,
 
-  /** Complete artist page markup for a loaded artist and album. */
-  renderFull(artist, activeAlbum) {
-    const state = this.ui.state;
-    const similarIds = artist.similar || [];
-    const rows = [similarIds.slice(0, 4), similarIds.slice(4, 8), similarIds.slice(8, 12)];
+    full: (artist, album) => {
+      const similar = artist.similar || [];
+      const { perRow, rows } = Artists.settings.similar;
+      const groups = Array.from({ length: rows }, (_, index) =>
+        similar.slice(index * perRow, (index + 1) * perRow)
+      );
 
-    return `
-      ${this.renderHeader(artist)}
+      return `
+      ${this.markup.header(artist)}
       <div class="albumTabsSentinel" aria-hidden="true"></div>
-      ${this.renderAlbumTabs(artist, activeAlbum)}
+      ${this.markup.tabs(artist, album)}
       <div class="artist-heroBody">
         <div class="hero-stage">
-          <div class="hero-left">${this.renderHeroCover(artist, activeAlbum)}${this.renderMetaSummary(artist, activeAlbum)}</div>
-          <div class="hero-right">${this.renderSongsList(artist, activeAlbum)}</div>
+          <div class="hero-left">${this.markup.cover(artist, album)}${this.markup.meta(artist, album)}</div>
+          <div class="hero-right">${this.markup.songs(artist, album)}</div>
         </div>
       </div>
-      ${similarIds.length ? this.similarMarquee(rows) : ""}
+      ${similar.length ? this.markup.similar(groups) : ""}
     `;
-  }
+    },
 
-  /** Artist name plus favourite toggle. */
-  renderHeader(artist) {
-    const isFav = this.ui.favorites.isArtist(artist.id);
+    header: (artist) => {
+      const favorited = this.ui.favorites.isArtist(artist.id);
 
-    return `
+      return `
       <header class="artist-header">
         <div class="artist-header-left"><span class="artist-header-kicker">Artist</span><h1 class="artist-name">${Utils.esc(artist.artist)}</h1></div>
-        <button type="button" class="artist-heart ${isFav ? StateClasses.FAVORITED : ""}" data-artist-heart="${Utils.esc(artist.id)}" aria-label="Favorite artist">${this.ui.likeStatus("artist", isFav, false, null)}</button>
+        <button type="button" class="artist-heart ${favorited ? StateClasses.FAVORITED : ""}" data-artist-heart="${Utils.esc(artist.id)}" aria-label="Favorite artist">${this.ui.likeStatus("artist", favorited, false, null)}</button>
       </header>
     `;
-  }
+    },
 
-  /** Scrollable album switcher; the active album is marked. */
-  renderAlbumTabs(artist, activeAlbum) {
-    return `
+    tabs: (artist, album) => `
       <nav class="albumTabsBar" data-area="albums" aria-label="Albums">
         <div class="albumTabs-scroll">
           ${(artist.albums || [])
             .map(
-              (album) =>
-                `<button type="button" class="albumTab ${album.id === activeAlbum.id ? "active" : ""}" data-artist-id="${Utils.esc(artist.id)}" data-album-id="${Utils.esc(album.id)}" aria-pressed="${album.id === activeAlbum.id}">${Utils.esc(album.title || album.album)}</button>`
+              (entry) => `
+                <button type="button" class="albumTab ${entry.id === album.id ? "active" : ""}" data-artist-id="${Utils.esc(artist.id)}" data-album-id="${Utils.esc(entry.id)}" aria-pressed="${entry.id === album.id}">${Utils.esc(entry.title || entry.album)}</button>
+              `
             )
             .join("")}
         </div>
       </nav>
-    `;
-  }
+    `,
 
-  /** Album artwork, title and shuffle action. */
-  renderHeroCover(artist, activeAlbum) {
-    return `
+    cover: (artist, album) => `
       <div class="hero-cover">
-        <img src="${Utils.esc(activeAlbum.coverUrl)}" alt="${Utils.esc(activeAlbum.album)}" loading="eager">
+        <img src="${Utils.esc(album.coverUrl)}" alt="${Utils.esc(album.album)}" loading="eager">
         <div class="hero-scrim"></div>
         <div class="hero-overlay">
-          <div class="album-meta"><h2 class="album-title">${Utils.esc(activeAlbum.album)}</h2><span class="track-count">${activeAlbum.songs.length} track${activeAlbum.songs.length === 1 ? "" : "s"}</span></div>
-          <button type="button" class="play-all" data-play-album='${JSON.stringify({ artistId: artist.id, albumId: activeAlbum.id })}' aria-label="Shuffle album">
+          <div class="album-meta"><h2 class="album-title">${Utils.esc(album.album)}</h2><span class="track-count">${album.songs.length} track${album.songs.length === 1 ? "" : "s"}</span></div>
+          <button type="button" class="play-all" data-play-album='${JSON.stringify({ artistId: artist.id, albumId: album.id })}' aria-label="Shuffle album">
             <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="1.5" fill="currentColor" fill-opacity="0.1"/><polygon points="10,7 17,12 10,17" fill="currentColor"/></svg>
             <span class="shuffle-text">Shuffle</span>
           </button>
         </div>
       </div>
-    `;
-  }
+    `,
 
-  /** Release metadata plus offline/share and library actions. */
-  renderMetaSummary(artist, activeAlbum) {
-    const isAlbumFav = this.ui.favorites.isAlbum(activeAlbum.id);
+    meta: (artist, album) => {
+      const favorited = this.ui.favorites.isAlbum(album.id);
 
-    return `
+      return `
       <div data-area="meta-summary" class="hero-meta">
         <div data-list="editorial-brief" class="bento-meta-node">
-          <div class="brief-wrapper"><span class="brief-mono">${Utils.esc(activeAlbum.year || "2024")}</span><span class="brief-heading">${Utils.esc(activeAlbum.sold || "Double Platinum")}</span></div>
-          <a href="#" class="brief-anchor" id="bento-album-share" data-album-title="${Utils.esc(activeAlbum.album)}">Share this album</a>
+          <div class="brief-wrapper"><span class="brief-mono">${Utils.esc(album.year || "2024")}</span><span class="brief-heading">${Utils.esc(album.sold || "Double Platinum")}</span></div>
+          <a href="#" class="brief-anchor" id="${ElementIds.ALBUM_SHARE}" data-album-title="${Utils.esc(album.album)}">Share this album</a>
         </div>
         <div data-list="utility-hub" class="bento-meta-node">
-          <button type="button" class="hub-pill-btn" id="${ElementIds.OFFLINE_TOGGLE}" data-album-id="${Utils.esc(activeAlbum.id)}"><span class="hub-btn-txt">Listen Offline</span></button>
+          <button type="button" class="hub-pill-btn" id="${ElementIds.OFFLINE_TOGGLE}" data-album-id="${Utils.esc(album.id)}"><span class="hub-btn-txt">Listen Offline</span></button>
           <div class="hub-group">
             <h5 class="hub-group-title">Add to library</h5>
             <div class="hub-links">
-              <a href="#" class="hub-link-item" data-action="add-album-to-playlist" data-album-id="${Utils.esc(activeAlbum.id)}">Playlist</a>
-              <a href="#" class="hub-link-item" data-action="add-album-to-queue" data-album-id="${Utils.esc(activeAlbum.id)}">Queue</a>
-              <a href="#" class="hub-link-item" data-action="toggle-favorite-album" data-album-id="${Utils.esc(activeAlbum.id)}">${isAlbumFav ? "Remove Favorite" : "Favorites"}</a>
+              <a href="#" class="hub-link-item" data-action="add-album-to-playlist" data-album-id="${Utils.esc(album.id)}">Playlist</a>
+              <a href="#" class="hub-link-item" data-action="add-album-to-queue" data-album-id="${Utils.esc(album.id)}">Queue</a>
+              <a href="#" class="hub-link-item" data-action="toggle-favorite-album" data-album-id="${Utils.esc(album.id)}">${favorited ? "Remove Favorite" : "Favorites"}</a>
             </div>
           </div>
         </div>
       </div>
     `;
-  }
+    },
 
-  /** Track list for the active album. */
-  renderSongsList(artist, activeAlbum) {
-    return `<div data-list="songs" data-type="album" class="hero-songs"><div id="songsList" class="body">${activeAlbum.songs.map((song, i) => this.createSongRow(song, i, artist, activeAlbum)).join("")}</div></div>`;
-  }
+    songs: (artist, album) => `
+      <div data-list="songs" data-type="album" class="hero-songs">
+        <div id="songsList" class="body">
+          ${album.songs.map((song, index) => this.markup.row(song, index, artist, album)).join("")}
+        </div>
+      </div>
+    `,
 
-  /** One track row inside the album's song list. */
-  createSongRow(song, index, artist, album) {
-    const isFav = this.ui.favorites.isSong(song.id);
-    const isPlaying = this.ui.state.currentSong?.id == song.id;
+    row: (song, index, artist, album) => {
+      const favorited = this.ui.favorites.isSong(song.id);
+      const playing = String(this.ui.state.currentSong?.id) === String(song.id);
 
-    return `
-      <div class="songItem ${isPlaying ? "playing" : ""}" data-song-id="${Utils.esc(song.id)}" data-context='${JSON.stringify({ artistId: artist.id, albumId: album.id })}'>
+      return `
+      <div class="songItem ${playing ? "playing" : ""}" data-song-id="${Utils.esc(song.id)}" data-context='${JSON.stringify({ artistId: artist.id, albumId: album.id })}'>
         <div class="left">
           <div class="trackNum">${index + 1}</div>
           <div class="play"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="1.5" fill="currentColor" fill-opacity="0.1"/><polygon points="10,7 17,12 10,17" fill="currentColor"/></svg></div>
@@ -148,263 +145,241 @@ class Artists {
         <div class="center"><div class="title"><span>${Utils.esc(song.title)}</span></div></div>
         <div class="right">
           <div class="time">${Utils.esc(song.duration || "")}</div>
-          <button type="button" class="heart ${isFav ? StateClasses.FAVORITED : ""}" data-fav-song="${Utils.esc(song.id)}" aria-label="Favorite song">${this.ui.likeStatus("song", isFav, false, null)}</button>
+          <button type="button" class="heart ${favorited ? StateClasses.FAVORITED : ""}" data-fav-song="${Utils.esc(song.id)}" aria-label="Favorite song">${this.ui.likeStatus("song", favorited, false, null)}</button>
           <button type="button" class="downloadBtn" data-action="download-song" data-song-id="${Utils.esc(song.id)}" data-song-title="${Utils.esc(song.title)}" data-song-thumbnail="${Utils.esc(album.coverUrl)}" aria-label="Download song"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>
           <button type="button" class="moreMenu" data-more-song="${Utils.esc(song.id)}" aria-label="More options">${Icons.general.moreVert(18)}</button>
         </div>
       </div>
     `;
-  }
+    },
 
-  /** Three rows of similar artists scrolling in alternating directions. */
-  similarMarquee(rows) {
-    const configs = [
-      ["left", 40],
-      ["right", 45],
-      ["left", 35],
-    ];
-
-    const renderPill = (entry) => {
+    pill: (entry) => {
       const value = typeof entry === "string" ? entry : String(entry);
       const label = Utils.esc(value);
+
       return `
         <span class="artist-name-pill animate-fadeIn"
               data-artist-id="${Utils.esc(value)}"
               data-artist-name="${label}">
               ${label}
         </span>`;
-    };
+    },
 
-    const marquee = (artists, direction, duration) => `
+    marquee: (entries, direction, duration) => `
       <div class="marquee-container">
         <div class="marquee-track marquee-${direction}" style="animation-duration: ${duration}s;">
-          ${[...artists, ...artists].map(renderPill).join("")}
+          ${[...entries, ...entries].map((entry) => this.markup.pill(entry)).join("")}
         </div>
       </div>
-    `;
+    `,
 
-    return `
+    similar: (groups) => `
       <div data-area="similar" class="similar-artists-section">
         <h5 class="similar-artists-title">Listen to similar Artists</h5>
-        ${rows.map((row, i) => (row.length ? marquee(row, ...configs[i]) : "")).join("")}
+        ${groups
+          .map((entries, index) => {
+            if (!entries.length) return "";
+
+            const { direction, duration } = Artists.settings.similar.directions[index];
+            return this.markup.marquee(entries, direction, duration);
+          })
+          .join("")}
       </div>
-    `;
-  }
+    `,
+  };
 
-  // -----------------------------------------------------------------------
-  // Data binding
-  // -----------------------------------------------------------------------
-
-  /** Poll for the rendered shell, load the artist + album, then paint. */
-  async bindWhenReady(attempts = 0) {
-    const root = document.querySelector('[data-page="artist"]');
-    if (!root) {
-      if (attempts < 60) setTimeout(() => this.bindWhenReady(attempts + 1), 50);
-      return;
-    }
-
-    const shell = root.querySelector(".artist-shell");
-    if (!shell) return;
-
-    const state = this.ui.state;
-    const artistId = state.artistId;
-    if (!artistId) {
-      shell.innerHTML = `<div class="artist-missing">Artist not found</div>`;
-      return;
-    }
-
-    const artist = await window.MusicStore.loadArtist(artistId).catch(() => null);
-    if (!artist) {
-      shell.innerHTML = `<div class="artist-missing">Artist not found</div>`;
-      return;
-    }
-
-    let albumId = state.selectedAlbumId;
-    if (!albumId && artist.albums?.length) albumId = artist.albums[0].id;
-    if (!albumId) {
-      shell.innerHTML = `<div class="artist-missing">Album not found</div>`;
-      return;
-    }
-
-    const album = await window.MusicStore.loadAlbum(artistId, albumId).catch(() => null);
-    if (!album) {
-      shell.innerHTML = `<div class="artist-missing">Album not found</div>`;
-      return;
-    }
-
-    state.selectedAlbumId = albumId;
-    state.selectedAlbumName = album.album;
-
-    shell.innerHTML = this.renderFull(artist, album);
-    this.afterRender();
-    this.ui.navigator.updateTitle();
-    this.ui.contentEvents?.attachContentEvents?.();
-  }
-
-  // -----------------------------------------------------------------------
-  // Interactions
-  // -----------------------------------------------------------------------
-
-  /** Bind the interactions that live inside the rendered page. */
-  afterRender() {
-    this.watchAlbumTabsPin();
-    this.bindAlbumTabsClick();
-    this.bindSimilarPills();
-  }
-
-  /** Open an artist popover when a similar-artist pill is clicked. */
-  bindSimilarPills() {
-    const root = this.getRoot();
-    if (!root || root.similarBound) return;
-    root.similarBound = true;
-
-    root.addEventListener("click", (e) => {
-      const pill = e.target.closest(".artist-name-pill[data-artist-id]");
-      if (!pill) return;
-      const artistId = pill.dataset.artistId;
-      if (!artistId) return;
-
-      const sp = new Spinner({
-        container: pill,
-        blur: 8,
-        dim: 0.4,
-        size: 18,
-        minDuration: 250,
-        delay: 60,
-      });
-      sp.show();
-
-      setTimeout(() => {
-        window.uiManager?.contentEvents?.showArtistPopover(artistId, e);
-        sp.hide();
-        setTimeout(() => sp.remove(), 300);
-      }, window.uiManager?.popoverDelay || 400);
-    });
-  }
-
-  /** Switch albums in place when an album tab is clicked. */
-  bindAlbumTabsClick() {
-    const root = this.getRoot();
-    if (!root) return;
-
-    const bar = root.querySelector(".albumTabsBar");
-    if (!bar || bar.bound) return;
-    bar.bound = true;
-
-    bar.addEventListener("click", (e) => {
-      const tab = e.target.closest(".albumTab");
-      if (!tab) return;
-
-      const artistId = tab.dataset.artistId;
-      const albumId = tab.dataset.albumId;
-      if (!artistId || !albumId) return;
-
-      bar.querySelectorAll(".albumTab.active").forEach((t) => {
-        t.classList.remove(StateClasses.ACTIVE);
-        t.setAttribute("aria-pressed", "false");
-      });
-      tab.classList.add(StateClasses.ACTIVE);
-      tab.setAttribute("aria-pressed", "true");
-
-      try {
-        window.uiManager?.navigator?.switchAlbum(artistId, albumId);
-      } catch (err) {
-        console.warn("[Artists] Album switch failed:", err);
+  library = {
+    load: async (attempts = 0) => {
+      const root = this.views.root();
+      if (!root) {
+        if (attempts < Artists.settings.retry.attempts) {
+          setTimeout(() => this.bindWhenReady(attempts + 1), Artists.settings.retry.delay);
+        }
         return;
       }
 
-      setTimeout(() => {
-        this.watchAlbumTabsPin();
-        this.scrollHeroIntoView();
-      }, 40);
-    });
-  }
+      const shell = this.views.shell();
+      if (!shell) return;
 
-  /** Scroll the hero just below the pinned album tabs. */
-  scrollHeroIntoView() {
-    const root = this.getRoot();
-    if (!root) return;
+      const state = this.ui.state;
+      const artistId = state.artistId;
 
-    const sentinel = root.querySelector(".albumTabsSentinel");
-    if (!sentinel) return;
-
-    const pinTop = this.pinTop();
-    const rect = sentinel.getBoundingClientRect();
-    const sentinelBottomPage = rect.bottom + window.scrollY;
-    const targetY = Math.max(0, sentinelBottomPage - pinTop + 2);
-
-    window.scrollTo({ top: targetY, behavior: "smooth" });
-  }
-
-  // -----------------------------------------------------------------------
-  // Sticky album tabs
-  // -----------------------------------------------------------------------
-
-  /** Pin the album tabs once the sentinel scrolls under the breadcrumbs. */
-  watchAlbumTabsPin() {
-    const root = this.getRoot();
-    if (!root) return;
-
-    if (this.tabsScrollHandler) {
-      window.removeEventListener("scroll", this.tabsScrollHandler, true);
-      this.tabsScrollHandler = null;
-    }
-    if (this.tabsRaf) {
-      cancelAnimationFrame(this.tabsRaf);
-      this.tabsRaf = null;
-    }
-
-    const bar = root.querySelector(".albumTabsBar");
-    const sentinel = root.querySelector(".albumTabsSentinel");
-    if (!bar || !sentinel) return;
-
-    const pinTop = this.pinTop();
-
-    const compute = () => {
-      this.tabsRaf = null;
-      if (!bar.isConnected || !sentinel.isConnected) return;
-
-      const sRect = sentinel.getBoundingClientRect();
-      const pinned = sRect.bottom <= pinTop + 0.5;
-      if (pinned !== this.pinned) {
-        this.pinned = pinned;
-        bar.classList.toggle("is-pinned", pinned);
+      if (!artistId) {
+        shell.innerHTML = `<div class="artist-missing">Artist not found</div>`;
+        return;
       }
-    };
 
-    this.tabsScrollHandler = () => {
-      if (this.tabsRaf) return;
-      this.tabsRaf = requestAnimationFrame(compute);
-    };
+      const artist = await window.MusicStore.loadArtist(artistId).catch(() => null);
+      if (!artist) {
+        shell.innerHTML = `<div class="artist-missing">Artist not found</div>`;
+        return;
+      }
 
-    this.pinned = false;
-    bar.classList.remove("is-pinned");
-    compute();
+      const albumId = state.selectedAlbumId || artist.albums?.[0]?.id || null;
+      if (!albumId) {
+        shell.innerHTML = `<div class="artist-missing">Album not found</div>`;
+        return;
+      }
 
-    window.addEventListener("scroll", this.tabsScrollHandler, { passive: true, capture: true });
+      const album = await window.MusicStore.loadAlbum(artistId, albumId).catch(() => null);
+      if (!album) {
+        shell.innerHTML = `<div class="artist-missing">Album not found</div>`;
+        return;
+      }
+
+      state.selectedAlbumId = albumId;
+      state.selectedAlbumName = album.album;
+
+      shell.innerHTML = this.markup.full(artist, album);
+      this.events.attach();
+      this.ui.navigator.sync.title();
+      this.ui.contentEvents?.attachContentEvents?.();
+    },
+  };
+
+  events = {
+    attach: () => {
+      this.pin.watch();
+      this.events.tabs();
+      this.events.similar();
+    },
+
+    similar: () => {
+      const root = this.views.root();
+      if (!root || root.similarBound) return;
+
+      root.similarBound = true;
+      root.addEventListener("click", (event) => {
+        const pill = event.target.closest(".artist-name-pill[data-artist-id]");
+        if (!pill) return;
+
+        const artistId = pill.dataset.artistId;
+        if (!artistId) return;
+
+        const spinner = new Spinner({ ...Artists.settings.popover, container: pill });
+        spinner.show();
+
+        setTimeout(() => {
+          window.uiManager?.contentEvents?.showArtistPopover(artistId, event);
+          spinner.hide();
+          setTimeout(() => spinner.remove(), 300);
+        }, window.uiManager?.popoverDelay || 400);
+      });
+    },
+
+    tabs: () => {
+      const bar = this.views.tabs();
+      if (!bar || bar.bound) return;
+
+      bar.bound = true;
+      bar.addEventListener("click", (event) => {
+        const tab = event.target.closest(".albumTab");
+        if (!tab) return;
+
+        const { artistId, albumId } = tab.dataset;
+        if (!artistId || !albumId) return;
+
+        bar.querySelectorAll(".albumTab.active").forEach((entry) => {
+          entry.classList.remove(StateClasses.ACTIVE);
+          entry.setAttribute("aria-pressed", "false");
+        });
+
+        tab.classList.add(StateClasses.ACTIVE);
+        tab.setAttribute("aria-pressed", "true");
+
+        try {
+          window.uiManager?.navigator?.album.swap(artistId, albumId);
+        } catch (error) {
+          console.warn("[Artists] Album switch failed:", error);
+          return;
+        }
+
+        setTimeout(() => {
+          this.pin.watch();
+          this.pin.scroll();
+        }, 40);
+      });
+    },
+  };
+
+  pin = {
+    top: () => {
+      const shell = DOM.id(ElementIds.APP_SHELL);
+      const raw = shell
+        ? getComputedStyle(shell).getPropertyValue("--crumbStickTop")
+        : "";
+      const value = parseFloat(raw);
+
+      return Number.isFinite(value) ? value : Artists.settings.pin.fallback;
+    },
+
+    scroll: () => {
+      const sentinel = this.views.sentinel();
+      if (!sentinel) return;
+
+      const { offset } = Artists.settings.pin;
+      const bottom = sentinel.getBoundingClientRect().bottom + window.scrollY;
+
+      window.scrollTo({
+        top: Math.max(0, bottom - this.pin.top() + offset),
+        behavior: "smooth",
+      });
+    },
+
+    watch: () => {
+      if (this.status.tabsScrollHandler) {
+        window.removeEventListener("scroll", this.status.tabsScrollHandler, true);
+        this.status.tabsScrollHandler = null;
+      }
+
+      if (this.status.tabsRaf) {
+        cancelAnimationFrame(this.status.tabsRaf);
+        this.status.tabsRaf = null;
+      }
+
+      const bar = this.views.tabs();
+      const sentinel = this.views.sentinel();
+      if (!bar || !sentinel) return;
+
+      const pinTop = this.pin.top();
+
+      const compute = () => {
+        this.status.tabsRaf = null;
+        if (!bar.isConnected || !sentinel.isConnected) return;
+
+        const pinned = sentinel.getBoundingClientRect().bottom <= pinTop + 0.5;
+        if (pinned === this.status.pinned) return;
+
+        this.status.pinned = pinned;
+        bar.classList.toggle("is-pinned", pinned);
+      };
+
+      this.status.tabsScrollHandler = () => {
+        if (this.status.tabsRaf) return;
+        this.status.tabsRaf = requestAnimationFrame(compute);
+      };
+
+      this.status.pinned = false;
+      bar.classList.remove("is-pinned");
+      compute();
+
+      window.addEventListener("scroll", this.status.tabsScrollHandler, {
+        passive: true,
+        capture: true,
+      });
+    },
+  };
+
+  render() {
+    this.bindWhenReady();
+    return this.markup.page();
   }
 
-  /**
-   * Height of the sticky breadcrumb bar, in pixels.
-   *
-   * Shared with the breadcrumbs bar (--crumbStickTop on #app-shell) so the
-   * album-tabs bar pins exactly where the breadcrumbs sit, keeping the
-   * "albums push breadcrumbs out of the way" handoff pixel-perfect at every
-   * breakpoint (58px mobile, 64px tablet/desktop).
-   */
-  pinTop() {
-    const shell = DOM.id(ElementIds.APP_SHELL);
-    const raw = shell ? getComputedStyle(shell).getPropertyValue("--crumbStickTop") : "";
-    const px = parseFloat(raw);
-    return Number.isFinite(px) ? px : 56;
+  bindWhenReady(attempts = 0) {
+    return this.library.load(attempts);
   }
 
-  // -----------------------------------------------------------------------
-  // Helpers
-  // -----------------------------------------------------------------------
-
-  /** The artist page root, or null when it is not mounted. */
-  getRoot() {
-    return document.querySelector('[data-page="artist"]');
+  createSongRow(song, index, artist, album) {
+    return this.markup.row(song, index, artist, album);
   }
 }

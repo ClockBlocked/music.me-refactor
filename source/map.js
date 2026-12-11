@@ -1,39 +1,14 @@
-/**
- * map.js — Application Glossary
- * ---------------------------------------------------------------------------
- * The single source of truth for values shared across the application:
- *
- *   Config        Static configuration (CDNs, limits, defaults)
- *   StorageKeys   Every localStorage key the app reads or writes
- *   Events        Custom event names used on `window`
- *   Routes        URL paths the navigator produces
- *   ElementIds    Stable DOM ids referenced from JavaScript
- *   StateClasses  CSS classes that represent UI state
- *   Icons         Inline SVG markup, grouped by purpose
- *   DOM           Small, dependency-free DOM helpers
- *
- * Load order: this file must load before every other `source` script.
- * It intentionally defines no behaviour of its own — only declarations.
- */
-
-// ////////////////////////////////////////////////////////////////////////
-// Config
-// ////////////////////////////////////////////////////////////////////////
 const Config = Object.freeze({
-  /** Remote artwork roots. Trailing slash is required. */
   IMAGE_BASE: Object.freeze({
     artist: "https://mybeats.cloud/content/artistPortraits/",
     album: "https://mybeats.cloud/content/albumCovers/",
   }),
 
-  /** Audio files are streamed from this Cloudflare R2 bucket. */
   AUDIO_CDN_BASE: "https://pub-54216af4fb1549ff95a6cb5f8d63fe2d.r2.dev",
 
-  /** Inline placeholder used whenever a cover image is missing. */
   DEFAULT_COVER:
     'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"%3E%3Crect width="100" height="100" fill="%23333"/%3E%3Ccircle cx="50" cy="50" r="30" fill="%23666"/%3E%3C/svg%3E',
 
-  /** Library collection names used by the favourites store. */
   FAVOURITES: Object.freeze({
     favSongs: "Songs",
     favArtists: "Artists",
@@ -46,15 +21,10 @@ const Config = Object.freeze({
   VOLUME: Object.freeze({ default: 1 }),
 });
 
-// ////////////////////////////////////////////////////////////////////////
-// StorageKeys
-// ////////////////////////////////////////////////////////////////////////
 const StorageKeys = Object.freeze({
-  // Preferences and search history
   PREFS: "mybeats.prefs.v1",
   RECENT_SEARCHES: "mybeats.recentSearches",
 
-  // Playback persistence
   LAST_SONG: "mybeats_last_song",
   QUEUE: "mybeats_queue",
   QUEUE_INDEX: "mybeats_queue_index",
@@ -68,9 +38,6 @@ const StorageKeys = Object.freeze({
   RECENTLY_PLAYED: "mybeats_recently_played",
 });
 
-// ////////////////////////////////////////////////////////////////////////
-// Events
-// ////////////////////////////////////////////////////////////////////////
 const Events = Object.freeze({
   FAVORITES_CHANGED: "mybeats:favorites-changed",
   QUEUE_CHANGED: "mybeats:queue-changed",
@@ -84,9 +51,6 @@ const Events = Object.freeze({
   THEME_CHANGED: "themechange",
 });
 
-// ////////////////////////////////////////////////////////////////////////
-// Routes
-// ////////////////////////////////////////////////////////////////////////
 const Routes = Object.freeze({
   HOME: "/home/",
   LIBRARY: "/library/",
@@ -113,9 +77,6 @@ const Routes = Object.freeze({
   },
 });
 
-// ////////////////////////////////////////////////////////////////////////
-// ElementIds
-// ////////////////////////////////////////////////////////////////////////
 const ElementIds = Object.freeze({
   AUDIO: "global-audio",
   MAIN_CONTENT: "main-content",
@@ -201,9 +162,6 @@ const ElementIds = Object.freeze({
   RAIL_TOGGLE_ICON: "rail-toggle-icon",
 });
 
-// ////////////////////////////////////////////////////////////////////////
-// StateClasses
-// ////////////////////////////////////////////////////////////////////////
 const StateClasses = Object.freeze({
   ACTIVE: "active",
   FAVORITED: "favorited",
@@ -215,9 +173,6 @@ const StateClasses = Object.freeze({
   SHOWN: "show",
 });
 
-// ////////////////////////////////////////////////////////////////////////
-// Icons
-// ////////////////////////////////////////////////////////////////////////
 const Icons = {
   general: {
     close: (size = 16) =>
@@ -296,27 +251,19 @@ const Icons = {
   },
 };
 
-// ////////////////////////////////////////////////////////////////////////
-// DOM
-// ////////////////////////////////////////////////////////////////////////
 const DOM = {
-  /** Get a single element by id. */
   id: (id) => document.getElementById(id),
 
-  /** Get the first element matching `selector`. */
   get: (selector, root = document) => root.querySelector(selector),
 
-  /** Get every element matching `selector` as a real array. */
   all: (selector, root = document) => Array.from(root.querySelectorAll(selector)),
 
-  /** Add a listener and return a function that removes it. */
   on: (target, type, handler, options) => {
     if (!target) return () => {};
     target.addEventListener(type, handler, options);
     return () => target.removeEventListener(type, handler, options);
   },
 
-  /** Delegate an event to descendants matching `selector`. */
   delegate: (root, selector, type, handler) => {
     if (!root) return () => {};
     const listener = (event) => {
@@ -327,30 +274,15 @@ const DOM = {
     return () => root.removeEventListener(type, listener);
   },
 
-  /** Set text content when the element exists. */
   text: (element, value) => {
     if (element) element.textContent = value;
   },
 
-  /** Set inner HTML when the element exists. */
   html: (element, value) => {
     if (element) element.innerHTML = value;
   },
 
-  /** Toggle a state class when the element exists. */
   toggle: (element, className, force) => {
     if (element) element.classList.toggle(className, force);
   },
 };
-
-/** Convenience namespace for browser-console inspection and debugging. */
-window.MB = Object.freeze({
-  Config,
-  StorageKeys,
-  Events,
-  Routes,
-  ElementIds,
-  StateClasses,
-  Icons,
-  DOM,
-});

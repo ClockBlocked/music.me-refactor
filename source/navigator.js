@@ -158,10 +158,6 @@ class Spinner {
           spinners.forEach((spinner) => spinner.dom.label(text));
           return this;
         },
-
-        setLabel(text) {
-          return this.label(text);
-        },
       };
     },
 
@@ -409,29 +405,6 @@ class Spinner {
   show() { return this.lifecycle.show(); }
   hide(options) { return this.lifecycle.hide(options); }
   remove() { return this.lifecycle.remove(); }
-  destroy() { return this.remove(); }
-  resolveHost() { return this.dom.host(); }
-  mount() { return this.dom.mount(); }
-  setLabel(text) { return this.dom.label(text); }
-
-  static injectStyles() { return Spinner.styles.inject(); }
-  static showIn(containers, options) { return Spinner.group.show(containers, options); }
-  static hideAll(options) { return Spinner.group.hide(options); }
-  static removeAll() { return Spinner.group.remove(); }
-  static pruneDetached() { return Spinner.group.prune(); }
-
-  get _showTimer() { return this.timers.show; }
-  set _showTimer(value) { this.timers.show = value; }
-  get _hideTimer() { return this.timers.hide; }
-  set _hideTimer(value) { this.timers.hide = value; }
-  get _autoTimer() { return this.timers.auto; }
-  set _autoTimer(value) { this.timers.auto = value; }
-  get _shownAt() { return this.status.shown; }
-  set _shownAt(value) { this.status.shown = value; }
-  get _forcedFullscreen() { return this.status.fullscreen; }
-  set _forcedFullscreen(value) { this.status.fullscreen = value; }
-  get _addedStaticClass() { return this.status.positioned; }
-  set _addedStaticClass(value) { this.status.positioned = value; }
 }
 
 class AppNavigator {
@@ -639,7 +612,7 @@ class AppNavigator {
         this.album.select("about"),
       ].filter(Boolean), {
         ...AppNavigator.settings.album,
-        label: "Loading albumâ€¦",
+        label: "Loading album…",
       });
 
       this.status.group = group;
@@ -970,7 +943,7 @@ class AppNavigator {
       };
 
       const title = Object.hasOwn(titles, state.currentPage) ? titles[state.currentPage] : null;
-      document.title = title == null ? "MyBeats" : `MyBeats â€” ${title}`;
+      document.title = title == null ? "MyBeats" : `MyBeats — ${title}`;
     },
 
     crumbs: () => {
@@ -1001,7 +974,7 @@ class AppNavigator {
           <span class="item ${last ? "active" : ""}" style="--i: ${index};">
             ${crumb}
           </span>
-          ${last ? "" : `<span class="sep" style="--i: ${index};">â€º</span>`}
+          ${last ? "" : `<span class="sep" style="--i: ${index};">›</span>`}
         `;
       }).join("");
     },
@@ -1067,43 +1040,4 @@ class AppNavigator {
   goEditPlaylist(id) { return this.pages.edit(id); }
   goCreatePlaylist() { return this.pages.create(); }
   goArtist(artistId, albumId) { return this.pages.artist(artistId, albumId); }
-  goTo(page, artistId, albumId) { return this.route.go(page, { artistId, albumId }); }
-  switchAlbum(artistId, albumId) { return this.album.swap(artistId, albumId); }
-  syncFromUrl() { return this.history.sync(); }
-  syncWithUrl() { return this.history.sync(); }
-  onPopState() { return this.history.pop(); }
-  handlePopState() { return this.history.pop(); }
-  setUrl(page, artistId, albumId) { return this.history.set(page, artistId, albumId); }
-  normalizePath(path) { return this.history.normalize(path); }
-  updateActiveNav() { return this.sync.nav(); }
-  updateTitle() { return this.sync.title(); }
-  updateBreadcrumbs() { return this.sync.crumbs(); }
-  getBreadcrumbs() { return this.sync.trail(); }
-  toggleBreadcrumb() { return this.sync.toggle(); }
-
-  _libraryPath(options) { return this.route.library(options); }
-  _resolveRouteTargets(options) { return this.route.resolve(options); }
-  _pageTransition(page, options) { return this.route.transition(page, options); }
-  _commit(page, options) { return this.route.commit(page, options); }
-  _swapArtistSections(artist, album) { return this.album.render(artist, album); }
-  _normalize(path) { return this.history.normalize(path); }
-  _push(url, entry) { return this.history.push(url, entry); }
-  _parsePlaylist(parts, song) { return this.parse.playlist(parts, song); }
-  _parseArtist(parts, song) { return this.parse.artist(parts, song); }
-  _parseLibrary(parts) { return this.parse.library(parts); }
-  _parseDiscover(parts) { return this.parse.discover(parts); }
-  _renderCrumbs(container, crumbs) { return this.sync.render(container, crumbs); }
-  _libraryCrumbs(library) { return this.sync.library(library); }
-
-  get _activeGroup() { return this.status.group; }
-  set _activeGroup(value) { this.status.group = value; }
-  get _navigating() { return this.status.navigating; }
-  set _navigating(value) { this.status.navigating = value; }
-  get _breadcrumbHidden() { return this.status.hidden; }
-  set _breadcrumbHidden(value) { this.status.hidden = value; }
-
-  static get ALBUM_SPINNER() { return AppNavigator.settings.album; }
-  static set ALBUM_SPINNER(value) { AppNavigator.settings.album = value; }
-  static get ALBUM_SWAP_MS() { return AppNavigator.settings.duration; }
-  static set ALBUM_SWAP_MS(value) { AppNavigator.settings.duration = value; }
 }

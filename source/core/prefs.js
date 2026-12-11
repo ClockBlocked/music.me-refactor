@@ -1,15 +1,7 @@
-/**
- * core/prefs.js — User preferences
- * ---------------------------------------------------------------------------
- * Reads and writes the small preference document kept in localStorage and
- * owns the named theme catalogue.
- */
-
 class Prefs {
   static KEY = StorageKeys.PREFS;
   static prefCache = null;
 
-  /** Every theme the UI can switch to. */
   static THEMES = {
     dark: {
       label: "Dark",
@@ -51,7 +43,6 @@ class Prefs {
   static DEFAULT_THEME = "dark";
   static DEFAULT_LIGHT = "light";
 
-  /** Read (and cache) the stored preference document. */
   static loadPrefs() {
     if (Prefs.prefCache) return Prefs.prefCache;
     try {
@@ -63,7 +54,6 @@ class Prefs {
     return Prefs.prefCache;
   }
 
-  /** Replace the stored preference document. */
   static savePrefs(prefs) {
     Prefs.prefCache = prefs;
     try {
@@ -71,13 +61,11 @@ class Prefs {
     } catch {}
   }
 
-  /** Read one preference, falling back when it is unset. */
   static get(key, fallback = null) {
     const prefs = Prefs.loadPrefs();
     return key in prefs ? prefs[key] : fallback;
   }
 
-  /** Write one preference. */
   static set(key, value) {
     const prefs = Prefs.loadPrefs();
     prefs[key] = value;
@@ -93,12 +81,10 @@ class Prefs {
     return Prefs.isValidTheme(saved) ? saved : Prefs.DEFAULT_THEME;
   }
 
-  /** Theme catalogue as an array, convenient for pickers. */
   static listThemes() {
     return Object.entries(Prefs.THEMES).map(([key, config]) => ({ key, ...config }));
   }
 
-  /** Apply a theme to the document and optionally persist the choice. */
   static applyTheme(name, { persist = true } = {}) {
     if (!Prefs.isValidTheme(name)) name = Prefs.DEFAULT_THEME;
     const config = Prefs.THEMES[name];
@@ -123,7 +109,6 @@ class Prefs {
     );
   }
 
-  /** The next theme to use when the theme toggle is pressed. */
   static nextToggle() {
     const current = Prefs.theme();
     const config = Prefs.THEMES[current];
@@ -141,7 +126,6 @@ class Prefs {
       : Prefs.DEFAULT_THEME;
   }
 
-  /** Apply the stored theme and accent on startup. */
   static init() {
     const savedTheme = Prefs.get("theme", null);
     const theme = Prefs.isValidTheme(savedTheme) ? savedTheme : Prefs.DEFAULT_THEME;

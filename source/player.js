@@ -1,118 +1,103 @@
-/**
- * player.js — Playback engine and player UI
- * ---------------------------------------------------------------------------
- * Contents:
- *   PlayerState          Observable state shared by the player layers
- *   AudioEngine          HTMLAudioElement wrapper: sources, transport, history
- *   MediaSessionManager  OS-level media controls and metadata
- *   PlayerManager        Renders and wires the mini player and full drawer
- */
-
-// ////////////////////////////////////////////////////////////////////////
-// PlayerState
-// ////////////////////////////////////////////////////////////////////////
-/** All playback and player-UI state, shared by every layer below. */
 class PlayerState {
-  constructor() {
-    this.currentSong = null;
-    this.queue = [];
-    this.queueIndex = -1;
-    this.isPlaying = false;
-    this.currentTime = 0;
-    this.duration = 0;
-    this.volume = Config.VOLUME.default;
-    this.isMuted = false;
-    this.playbackRate = 1;
-    this.repeatMode = "off";
-    this.isShuffled = false;
-    this.recentlyPlayed = [];
-    this.isDrawerOpen = false;
-    this.isQueueOpen = false;
-    this.isLyricsOpen = false;
-    this.isVideoOpen = false;
-    this.videoInfo = null;
-    this.sleepTimerEndsAt = null;
-    this.sleepTimerId = null;
-    this.sleepTimerTrackEnd = false;
-    this.audioError = null;
-    this.pendingDeepLinkSong = null;
+  currentSong = null;
+  queue = [];
+  queueIndex = -1;
+  isPlaying = false;
+  currentTime = 0;
+  duration = 0;
+  volume = Config.VOLUME.default;
+  isMuted = false;
+  playbackRate = 1;
+  repeatMode = "off";
+  isShuffled = false;
+  recentlyPlayed = [];
+  isDrawerOpen = false;
+  isQueueOpen = false;
+  isLyricsOpen = false;
+  isVideoOpen = false;
+  videoInfo = null;
+  sleepTimerEndsAt = null;
+  sleepTimerId = null;
+  sleepTimerTrackEnd = false;
+  audioError = null;
+  pendingDeepLinkSong = null;
 
-    this.favoriteSongs = [];
-    this.favoriteArtists = [];
-    this.favoriteAlbums = [];
-    this.favoritePlaylists = [];
+  favoriteSongs = [];
+  favoriteArtists = [];
+  favoriteAlbums = [];
+  favoritePlaylists = [];
 
-    this.playlists = [];
-    this.enrichedLibrary = [];
+  playlists = [];
+  enrichedLibrary = [];
 
-    this.favoritesTab = "songs";
-    this.selectedPlaylistName = null;
-    this.selectedPlaylistId = null;
-    this.isCreatingPlaylist = false;
-    this.editingPlaylistId = null;
+  favoritesTab = "songs";
+  selectedPlaylistName = null;
+  selectedPlaylistId = null;
+  isCreatingPlaylist = false;
+  editingPlaylistId = null;
 
-    this.artistId = null;
-    this.selectedAlbumId = null;
-    this.artistPageName = null;
-    this.selectedAlbumName = null;
+  artistId = null;
+  selectedAlbumId = null;
+  artistPageName = null;
+  selectedAlbumName = null;
 
-    this.currentPage = "home";
-    this.isSearchOpen = false;
-    this.searchQuery = "";
-    this.is404 = false;
+  currentPage = "home";
+  isSearchOpen = false;
+  searchQuery = "";
+  is404 = false;
 
-    this.persistHandler = null;
-    this.playCounts = new Map();
-    this.recentCache = [];
-    this.originalQueue = null;
-    this.lastVolume = 1;
-  }
+  persistHandler = null;
+  playCounts = new Map();
+  recentCache = [];
+  originalQueue = null;
+  lastVolume = 1;
 
-  // //////////////////////////////////////////////////////////////////////
-  // Library lookups
-  // //////////////////////////////////////////////////////////////////////
-  getSongById(id) {
-    if (!window.MusicStore) return null;
-    return window.MusicStore.songCache.get(String(id)) || null;
-  }
+  library = {
+    song: (id) => {
+      if (!window.MusicStore) return null;
+      return window.MusicStore.songCache.get(String(id)) || null;
+    },
 
-  getArtistById(id) {
-    if (!window.MusicStore) return null;
-    const sid = String(id);
-    return window.MusicStore.artists[sid] || window.MusicStore.indexById?.get(sid) || null;
-  }
+    artist: (id) => {
+      if (!window.MusicStore) return null;
+      const key = String(id);
+      return window.MusicStore.artists[key] || window.MusicStore.indexById?.get(key) || null;
+    },
 
-  getAlbumById(id) {
-    if (!window.MusicStore) return null;
-    return window.MusicStore.albumCache.get(String(id)) || null;
-  }
+    album: (id) => {
+      if (!window.MusicStore) return null;
+      return window.MusicStore.albumCache.get(String(id)) || null;
+    },
 
-  getAllSongs() {
-    if (!window.MusicStore) return [];
-    return Array.from(window.MusicStore.songCache.values());
-  }
+    songs: () => {
+      if (!window.MusicStore) return [];
+      return Array.from(window.MusicStore.songCache.values());
+    },
+  };
+
+  counts = {
+    get: (songId) => this.playCounts.get(String(songId)) || 0,
+
+    mostPlayed: (limit = 10) => {
+      const entries = [...this.playCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit);
+      return entries.map(([id]) => this.library.song(id)).filter(Boolean);
+    },
+  };
+
+  getSongById(id) { return this.library.song(id); }
+  getArtistById(id) { return this.library.artist(id); }
+  getAlbumById(id) { return this.library.album(id); }
+  getAllSongs() { return this.library.songs(); }
+  getPlayCount(songId) { return this.counts.get(songId); }
+  getMostPlayed(limit) { return this.counts.mostPlayed(limit); }
 
   buildPlaylistQueue(playlistId) {
-    const playlist = this.playlists.find((p) => String(p.id) === String(playlistId));
+    const playlist = this.playlists.find((item) => String(item.id) === String(playlistId));
     if (!playlist) return [];
-    return playlist.songs.map((id) => this.getSongById(id)).filter(Boolean);
+
+    return playlist.songs.map((id) => this.library.song(id)).filter(Boolean);
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Playlists and play counts
-  // //////////////////////////////////////////////////////////////////////
-  getPlayCount(songId) {
-    return this.playCounts.get(String(songId)) || 0;
-  }
-
-  getMostPlayed(limit = 10) {
-    const entries = [...this.playCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit);
-    return entries.map(([id]) => this.getSongById(id)).filter(Boolean);
-  }
-
-  // //////////////////////////////////////////////////////////////////////
-  // Formatting and UI helpers
-  // //////////////////////////////////////////////////////////////////////
   formatTime(seconds) {
     return Utils.fmtTime(seconds);
   }
@@ -134,14 +119,88 @@ class PlayerState {
   }
 }
 
-// ////////////////////////////////////////////////////////////////////////
-// AudioEngine
-// ////////////////////////////////////////////////////////////////////////
-/**
- * Wraps the shared <audio> element: loads source candidates, exposes
- * transport controls, keeps history/play counts and restores sessions.
- */
 class AudioEngine {
+  events = {
+    map: {},
+
+    on: (event, callback) => {
+      if (!this.events.map[event]) this.events.map[event] = [];
+      this.events.map[event].push(callback);
+    },
+
+    off: (event, callback) => {
+      if (!this.events.map[event]) return;
+      this.events.map[event] = this.events.map[event].filter((fn) => fn !== callback);
+    },
+
+    emit: (event, data) => {
+      (this.events.map[event] || []).forEach((callback) => callback(data));
+    },
+  };
+
+  media = {
+    manager: null,
+
+    update: (song) => {
+      this.media.manager?.updateMetadata(song);
+    },
+  };
+
+  source = {
+    candidates: [],
+    index: 0,
+    autoplayPending: false,
+
+    resolve: (song) => {
+      const sources = Array.isArray(song?.sources) ? song.sources : [];
+      return sources.map((entry) => entry && entry.src).filter(Boolean);
+    },
+  };
+
+  queue = {
+    set: (song, queue) => {
+      if (queue && queue.length) {
+        this.state.queue = queue;
+        this.state.queueIndex = queue.findIndex(
+          (item) => String(item.id) === String(song.id)
+        );
+
+        if (this.state.queueIndex === -1) this.state.queueIndex = 0;
+        return;
+      }
+
+      this.state.queue = [song];
+      this.state.queueIndex = 0;
+    },
+  };
+
+  activity = {
+    recently: (song) => {
+      const id = song.id;
+      const existing = this.state.recentlyPlayed.find(
+        (item) => String(item.id) === String(id)
+      );
+
+      if (existing) {
+        this.state.recentlyPlayed.splice(this.state.recentlyPlayed.indexOf(existing), 1);
+      }
+
+      this.state.recentlyPlayed.unshift(song);
+
+      if (this.state.recentlyPlayed.length > Config.QUEUE.recentMax) {
+        this.state.recentlyPlayed.length = Config.QUEUE.recentMax;
+      }
+
+      window.dispatchEvent(new CustomEvent(Events.RECENTLY_PLAYED, { detail: { song } }));
+    },
+
+    count: (songId) => {
+      const id = String(songId);
+      this.state.playCounts.set(id, (this.state.playCounts.get(id) || 0) + 1);
+      window.dispatchEvent(new CustomEvent(Events.PLAY_COUNTS_CHANGED));
+    },
+  };
+
   constructor(state) {
     this.state = state;
     this.audio =
@@ -150,21 +209,12 @@ class AudioEngine {
     this.audio.volume = state.volume;
     this.audio.playbackRate = state.playbackRate;
 
-    this.mediaSessionManager = null;
-    this.listeners = {};
-    this.sourceCandidates = [];
-    this.sourceIndex = 0;
-    this.autoplayPending = false;
-
     if (!this.state.playCounts) this.state.playCounts = new Map();
     if (!this.state.originalQueue) this.state.originalQueue = null;
 
     this.init();
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Lifecycle and audio events
-  // //////////////////////////////////////////////////////////////////////
   init() {
     this.audio.addEventListener("loadstart", () => {
       this.state.duration = 0;
@@ -173,7 +223,7 @@ class AudioEngine {
 
     this.audio.addEventListener("play", () => {
       this.state.isPlaying = true;
-      this.autoplayPending = false;
+      this.source.autoplayPending = false;
       this.emit("play");
     });
 
@@ -198,15 +248,15 @@ class AudioEngine {
     });
 
     this.audio.addEventListener("error", () => {
-      if (this.sourceIndex < this.sourceCandidates.length - 1) {
-        this.sourceIndex++;
-        this.audio.src = this.sourceCandidates[this.sourceIndex];
+      if (this.source.index < this.source.candidates.length - 1) {
+        this.source.index++;
+        this.audio.src = this.source.candidates[this.source.index];
         this.audio.load();
-        if (this.autoplayPending) this.audio.play().catch(() => {});
+        if (this.source.autoplayPending) this.audio.play().catch(() => {});
         return;
       }
 
-      this.autoplayPending = false;
+      this.source.autoplayPending = false;
       this.state.audioError = this.state.currentSong ? this.state.currentSong.id : null;
       this.emit("error");
     });
@@ -217,79 +267,44 @@ class AudioEngine {
     });
   }
 
-  on(event, cb) {
-    if (!this.listeners[event]) this.listeners[event] = [];
-    this.listeners[event].push(cb);
-  }
-
-  off(event, cb) {
-    if (this.listeners[event]) {
-      this.listeners[event] = this.listeners[event].filter((f) => f !== cb);
-    }
-  }
-
-  emit(event, data) {
-    (this.listeners[event] || []).forEach((cb) => cb(data));
-  }
+  on(event, callback) { return this.events.on(event, callback); }
+  off(event, callback) { return this.events.off(event, callback); }
+  emit(event, data) { return this.events.emit(event, data); }
 
   setMediaSessionManager(manager) {
-    this.mediaSessionManager = manager;
+    this.media.manager = manager;
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Playback
-  // //////////////////////////////////////////////////////////////////////
-
-  /** Every playable URL attached to a song record. */
-  _resolveSources(song) {
-    const sources = Array.isArray(song?.sources) ? song.sources : [];
-    return sources.map((entry) => entry && entry.src).filter(Boolean);
-  }
-
-  /** Point the queue at `song`, replacing it when no queue is supplied. */
-  _setQueue(song, queue) {
-    if (queue && queue.length) {
-      this.state.queue = queue;
-      this.state.queueIndex = queue.findIndex((s) => String(s.id) === String(song.id));
-      if (this.state.queueIndex === -1) this.state.queueIndex = 0;
-      return;
-    }
-
-    this.state.queue = [song];
-    this.state.queueIndex = 0;
-  }
-
-  /** Load `song` and start (or prepare) playback. */
   playSong(song, queue = null, autoplay = true, source = null) {
     if (!song) return;
 
-    this._setQueue(song, queue);
+    this.queue.set(song, queue);
 
     this.state.currentSong = song;
     this.state.audioError = null;
     this.state.duration = 0;
 
-    this.sourceCandidates = this._resolveSources(song);
+    this.source.candidates = this.source.resolve(song);
 
-    if (!this.sourceCandidates.length) {
+    if (!this.source.candidates.length) {
       console.error("Cannot play song: no sources available.");
       this.state.audioError = song.id || null;
       this.emit("error");
       return;
     }
 
-    this.sourceIndex = 0;
-    this.autoplayPending = !!autoplay;
+    this.source.index = 0;
+    this.source.autoplayPending = !!autoplay;
 
-    this.audio.src = this.sourceCandidates[0];
+    this.audio.src = this.source.candidates[0];
     this.audio.load();
     if (autoplay) this.audio.play().catch((err) => console.warn("Playback failed:", err));
 
-    this.trackRecently(song);
-    this.trackPlayCount(song.id);
+    this.activity.recently(song);
+    this.activity.count(song.id);
 
     const enriched = this.state.getSongById(song.id) || song;
-    this.mediaSessionManager?.updateMetadata(enriched);
+    this.media.update(enriched);
     this.emit("songchange", { song, source });
 
     if (this.state.isDrawerOpen) window.uiManager?.updateFullPlayer();
@@ -333,9 +348,6 @@ class AudioEngine {
     this.playSong(this.state.queue[prevIndex], this.state.queue);
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Transport controls
-  // //////////////////////////////////////////////////////////////////////
   setVolume(vol) {
     this.state.volume = Utils.clamp(vol, 0, 1);
     this.audio.volume = this.state.volume;
@@ -356,7 +368,6 @@ class AudioEngine {
     this.emit("volumechange");
   }
 
-  /** Toggle shuffle, preserving the pre-shuffle order for restoration. */
   toggleShuffle() {
     this.state.isShuffled = !this.state.isShuffled;
 
@@ -383,7 +394,6 @@ class AudioEngine {
     window.appShell?.syncRailPlayer?.();
   }
 
-  /** Cycle repeat mode: off → all → one → off. */
   cycleRepeat() {
     const modes = ["off", "all", "one"];
     const idx = modes.indexOf(this.state.repeatMode);
@@ -410,29 +420,6 @@ class AudioEngine {
     }
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // History and session restore
-  // //////////////////////////////////////////////////////////////////////
-  trackRecently(song) {
-    const id = song.id;
-    const existing = this.state.recentlyPlayed.find((s) => String(s.id) === String(id));
-    if (existing) {
-      this.state.recentlyPlayed.splice(this.state.recentlyPlayed.indexOf(existing), 1);
-    }
-    this.state.recentlyPlayed.unshift(song);
-    if (this.state.recentlyPlayed.length > Config.QUEUE.recentMax) {
-      this.state.recentlyPlayed.length = Config.QUEUE.recentMax;
-    }
-    window.dispatchEvent(new CustomEvent(Events.RECENTLY_PLAYED, { detail: { song } }));
-  }
-
-  trackPlayCount(songId) {
-    const sid = String(songId);
-    this.state.playCounts.set(sid, (this.state.playCounts.get(sid) || 0) + 1);
-    window.dispatchEvent(new CustomEvent(Events.PLAY_COUNTS_CHANGED));
-  }
-
-  /** Rehydrate a song/queue/position from a persisted session. */
   async restorePlaybackState(song, queue, time, wasPlaying) {
     if (!song) return;
 
@@ -443,24 +430,24 @@ class AudioEngine {
     }
 
     const record = hydrated || song;
-    this.sourceCandidates = this._resolveSources(record);
-    this.sourceIndex = 0;
+    this.source.candidates = this.source.resolve(record);
+    this.source.index = 0;
 
     this.state.currentSong = record;
     this.state.queue = queue || [record];
     this.state.queueIndex = (this.state.queue || []).findIndex(
-      (s) => String(s.id) === String(record.id)
+      (item) => String(item.id) === String(record.id)
     );
     if (this.state.queueIndex < 0) this.state.queueIndex = 0;
 
-    this.autoplayPending = !!wasPlaying;
+    this.source.autoplayPending = !!wasPlaying;
 
-    if (!this.sourceCandidates.length) {
+    if (!this.source.candidates.length) {
       this.state.audioError = record.id || null;
       return;
     }
 
-    this.audio.src = this.sourceCandidates[0];
+    this.audio.src = this.source.candidates[0];
     this.audio.load();
     if (time) {
       const applySeek = () => {
@@ -472,12 +459,9 @@ class AudioEngine {
     if (wasPlaying) this.audio.play().catch(() => {});
 
     const enriched = this.state.getSongById(record.id) || record;
-    this.mediaSessionManager?.updateMetadata(enriched);
+    this.media.update(enriched);
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Element accessors
-  // //////////////////////////////////////////////////////////////////////
   get currentTime() {
     return this.audio.currentTime;
   }
@@ -495,593 +479,619 @@ class AudioEngine {
   }
 }
 
-// ////////////////////////////////////////////////////////////////////////
-// MediaSessionManager
-// ////////////////////////////////////////////////////////////////////////
-const MEDIA_SESSION_LOG_PREFIX = "[MediaSession]";
-const MEDIA_SESSION_ARTWORK_SIZES = ["160", "320", "640"];
-const MEDIA_SESSION_DEFAULT_SEEK_OFFSET = 10;
-const MEDIA_SESSION_POSITION_THROTTLE_MS = 1000;
-
-/** Mirrors playback into the OS media session (metadata + transport actions). */
 class MediaSessionManager {
+  static settings = {
+    logPrefix: "[MediaSession]",
+    artworkSizes: ["160", "320", "640"],
+    seekOffset: 10,
+    throttle: 1000,
+  };
+
+  support = {
+    check: () => (
+      typeof navigator !== "undefined"
+      && "mediaSession" in navigator
+      && typeof window !== "undefined"
+      && typeof window.MediaMetadata === "function"
+    ),
+
+    valid: (duration, position, rate) => (
+      Number.isFinite(duration)
+      && duration > 0
+      && Number.isFinite(position)
+      && position >= 0
+      && Number.isFinite(rate)
+      && rate > 0
+    ),
+  };
+
+  playback = {
+    update: () => {
+      if (!this.supported) return;
+      navigator.mediaSession.playbackState = this.audio.paused ? "paused" : "playing";
+    },
+  };
+
+  position = {
+    update: () => {
+      if (!this.supported) return;
+      if (!("setPositionState" in navigator.mediaSession)) return;
+
+      const { duration } = this.audio;
+      const position = this.audio.currentTime;
+      const rate = this.audio.playbackRate;
+
+      if (!this.support.valid(duration, position, rate)) return;
+
+      try {
+        navigator.mediaSession.setPositionState({
+          duration,
+          playbackRate: rate,
+          position: Math.min(position, duration),
+        });
+      } catch (error) {
+        console.warn(`${MediaSessionManager.settings.logPrefix} setPositionState failed:`, error);
+      }
+    },
+
+    seek: (position) => {
+      const { duration } = this.audio;
+      if (!Number.isFinite(duration)) return;
+
+      this.audio.currentTime = Math.min(duration, Math.max(0, position));
+    },
+  };
+
+  metadata = {
+    compile: (artwork) => {
+      if (!artwork || typeof artwork !== "object") return [];
+
+      return MediaSessionManager.settings.artworkSizes
+        .map((size) => {
+          const src = artwork[size];
+          if (!src) return null;
+          return { src, sizes: `${size}x${size}` };
+        })
+        .filter(Boolean);
+    },
+
+    build: (song) => ({
+      title: song.title || song.name || "Unknown Title",
+      artist: song.artist || song.artistName || "Unknown Artist",
+      album: song.album || song.albumName || "",
+      artwork: this.metadata.compile(song.artwork),
+    }),
+
+    resolve: (song) => {
+      if (song.title && song.artist && song.artwork) return song;
+
+      const enriched = this.state?.getSongById?.(song.id);
+      return enriched ? { ...song, ...enriched } : song;
+    },
+
+    reapply: () => {
+      if (!this.supported || !this.pendingMetadata) return;
+      if (navigator.mediaSession.metadata) return;
+
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata(this.pendingMetadata);
+      } catch (error) {
+        console.warn(`${MediaSessionManager.settings.logPrefix} Re-apply failed:`, error);
+      }
+    },
+
+    update: (songData) => {
+      if (!this.supported) return;
+
+      if (!songData) {
+        this.metadata.clear();
+        return;
+      }
+
+      const song = this.metadata.resolve(songData);
+      const data = this.metadata.build(song);
+      this.pendingMetadata = data;
+
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata(data);
+      } catch (error) {
+        console.warn(
+          `${MediaSessionManager.settings.logPrefix} Metadata with artwork failed:`,
+          error
+        );
+
+        try {
+          const fallback = {
+            title: data.title,
+            artist: data.artist,
+            album: data.album,
+          };
+
+          navigator.mediaSession.metadata = new MediaMetadata(fallback);
+          this.pendingMetadata = { ...fallback, artwork: [] };
+        } catch (fallbackError) {
+          console.error(
+            `${MediaSessionManager.settings.logPrefix} Metadata failed entirely:`,
+            fallbackError
+          );
+          return;
+        }
+      }
+
+      this.playback.update();
+      this.position.update();
+    },
+
+    clear: () => {
+      if (!this.supported) return;
+
+      this.pendingMetadata = null;
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = "none";
+
+      if (!("setPositionState" in navigator.mediaSession)) return;
+
+      try {
+        navigator.mediaSession.setPositionState();
+      } catch (error) {
+        console.warn(
+          `${MediaSessionManager.settings.logPrefix} clearMetadata setPositionState failed:`,
+          error
+        );
+      }
+    },
+  };
+
+  actions = {
+    setup: () => {
+      const session = navigator.mediaSession;
+      if (!session) return;
+
+      const register = (action, handler) => {
+        try {
+          session.setActionHandler(action, handler);
+        } catch {
+          console.warn(
+            `${MediaSessionManager.settings.logPrefix} Action not supported:`,
+            action
+          );
+        }
+      };
+
+      const seekBy = (delta) => {
+        this.position.seek(this.audio.currentTime + delta);
+      };
+
+      register("play", () => this.audioPlayer.togglePlay?.());
+      register("pause", () => this.audioPlayer.togglePlay?.());
+      register("previoustrack", () => this.audioPlayer.skipBack?.());
+      register("nexttrack", () => this.audioPlayer.skipForward?.());
+
+      register("seekbackward", (details) => {
+        const offset = details?.seekOffset ?? MediaSessionManager.settings.seekOffset;
+        seekBy(-offset);
+      });
+
+      register("seekforward", (details) => {
+        const offset = details?.seekOffset ?? MediaSessionManager.settings.seekOffset;
+        seekBy(offset);
+      });
+
+      register("seekto", (details) => {
+        if (details?.seekTime == null) return;
+        this.position.seek(details.seekTime);
+      });
+
+      register("stop", () => {
+        this.audio.pause();
+        this.audio.currentTime = 0;
+        this.state.isPlaying = false;
+        this.metadata.clear();
+      });
+    },
+  };
+
+  binding = {
+    attach: () => {
+      this.audioListeners.forEach(([eventName, handler]) => {
+        this.audio.addEventListener(eventName, handler);
+      });
+    },
+
+    detach: () => {
+      this.audioListeners.forEach(([eventName, handler]) => {
+        this.audio.removeEventListener(eventName, handler);
+      });
+    },
+  };
+
   constructor(state, audioPlayer) {
     this.state = state;
     this.audioPlayer = audioPlayer;
     this.audio = audioPlayer.audio;
 
-    this.supported = this.isSupported();
+    this.supported = this.support.check();
     this.pendingMetadata = null;
     this.lastPositionPush = 0;
 
-    this.onPlay = () => {
-      this.updatePlaybackState();
-      this.updatePositionState();
-      this.reapplyMetadata();
-    };
+    this.handlers = {
+      play: () => {
+        this.playback.update();
+        this.position.update();
+        this.metadata.reapply();
+      },
 
-    this.onPause = () => {
-      this.updatePlaybackState();
-      this.updatePositionState();
-    };
+      pause: () => {
+        this.playback.update();
+        this.position.update();
+      },
 
-    this.onEnded = () => this.updatePlaybackState();
+      ended: () => this.playback.update(),
 
-    this.onTimeUpdate = () => {
-      const now = performance.now();
-      if (now - this.lastPositionPush < MEDIA_SESSION_POSITION_THROTTLE_MS) return;
-      this.lastPositionPush = now;
-      this.updatePositionState();
-    };
+      timeupdate: () => {
+        const now = performance.now();
+        if (now - this.lastPositionPush < MediaSessionManager.settings.throttle) return;
 
-    this.onLoadedMetadata = () => {
-      this.updatePositionState();
-      this.reapplyMetadata();
-    };
+        this.lastPositionPush = now;
+        this.position.update();
+      },
 
-    this.onDurationChange = () => this.updatePositionState();
-    this.onSeeked = () => this.updatePositionState();
-    this.onRateChange = () => this.updatePositionState();
+      loadedmetadata: () => {
+        this.position.update();
+        this.metadata.reapply();
+      },
 
-    this.onVisibilityChange = () => {
-      if (document.visibilityState === "visible") this.updatePositionState();
+      durationchange: () => this.position.update(),
+      seeked: () => this.position.update(),
+      ratechange: () => this.position.update(),
+
+      visibility: () => {
+        if (document.visibilityState === "visible") this.position.update();
+      },
     };
 
     this.audioListeners = [
-      ["play", this.onPlay],
-      ["pause", this.onPause],
-      ["ended", this.onEnded],
-      ["timeupdate", this.onTimeUpdate],
-      ["loadedmetadata", this.onLoadedMetadata],
-      ["durationchange", this.onDurationChange],
-      ["seeked", this.onSeeked],
-      ["ratechange", this.onRateChange],
+      ["play", this.handlers.play],
+      ["pause", this.handlers.pause],
+      ["ended", this.handlers.ended],
+      ["timeupdate", this.handlers.timeupdate],
+      ["loadedmetadata", this.handlers.loadedmetadata],
+      ["durationchange", this.handlers.durationchange],
+      ["seeked", this.handlers.seeked],
+      ["ratechange", this.handlers.ratechange],
     ];
 
     if (!this.supported) {
-      console.warn(`${MEDIA_SESSION_LOG_PREFIX} API not supported in this browser`);
+      console.warn(`${MediaSessionManager.settings.logPrefix} API not supported in this browser`);
       return;
     }
 
-    this.setupActions();
-    this.attachAudio();
-    document.addEventListener("visibilitychange", this.onVisibilityChange);
+    this.actions.setup();
+    this.binding.attach();
+    document.addEventListener("visibilitychange", this.handlers.visibility);
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Playback and position sync
-  // //////////////////////////////////////////////////////////////////////
-  updatePlaybackState() {
-    if (!this.supported) return;
-    navigator.mediaSession.playbackState = this.audio.paused ? "paused" : "playing";
-  }
-  /** Push duration/position to the OS, throttled by the caller. */
-  updatePositionState() {
-    if (!this.supported) return;
-    if (!("setPositionState" in navigator.mediaSession)) return;
+  updateMetadata(songData) { return this.metadata.update(songData); }
 
-    const duration = this.audio.duration;
-    const position = this.audio.currentTime;
-    const rate = this.audio.playbackRate;
-
-    if (!this.isValidPosition(duration, position, rate)) return;
-
-    try {
-      navigator.mediaSession.setPositionState({
-        duration,
-        playbackRate: rate,
-        position: Math.min(position, duration),
-      });
-    } catch (err) {
-      console.warn(`${MEDIA_SESSION_LOG_PREFIX} setPositionState failed:`, err);
-    }
-  }
-  seekTo(position) {
-    const duration = this.audio.duration;
-    if (!Number.isFinite(duration)) return;
-    this.audio.currentTime = Math.min(duration, Math.max(0, position));
-  }
-
-  // //////////////////////////////////////////////////////////////////////
-  // Metadata
-  // //////////////////////////////////////////////////////////////////////
-  imageCompiler(artwork) {
-    if (!artwork) return [];
-    if (typeof artwork !== "object") return [];
-
-    return MEDIA_SESSION_ARTWORK_SIZES.map((size) => {
-      const src = artwork[size];
-      if (!src) return null;
-      return { src, sizes: `${size}x${size}` };
-    }).filter(Boolean);
-  }
-  buildMetadata(song) {
-    return {
-      title: song.title || song.name || "Unknown Title",
-      artist: song.artist || song.artistName || "Unknown Artist",
-      album: song.album || song.albumName || "",
-      artwork: this.imageCompiler(song.artwork),
-    };
-  }
-  reapplyMetadata() {
-    if (!this.supported || !this.pendingMetadata) return;
-    if (navigator.mediaSession.metadata) return;
-
-    try {
-      navigator.mediaSession.metadata = new MediaMetadata(this.pendingMetadata);
-    } catch (err) {
-      console.warn(`${MEDIA_SESSION_LOG_PREFIX} Re-apply failed:`, err);
-    }
-  }
-  /** Publish metadata for the current song, with an artwork-free fallback. */
-  updateMetadata(songData) {
-    if (!this.supported) return;
-
-    if (!songData) {
-      this.clearMetadata();
-      return;
-    }
-
-    const song = this.resolveSong(songData);
-    const metadata = this.buildMetadata(song);
-    this.pendingMetadata = metadata;
-
-    try {
-      navigator.mediaSession.metadata = new MediaMetadata(metadata);
-    } catch (err) {
-      console.warn(`${MEDIA_SESSION_LOG_PREFIX} Metadata with artwork failed:`, err);
-
-      try {
-        const fallbackMetadata = {
-          title: metadata.title,
-          artist: metadata.artist,
-          album: metadata.album,
-        };
-        navigator.mediaSession.metadata = new MediaMetadata(fallbackMetadata);
-        this.pendingMetadata = { ...fallbackMetadata, artwork: [] };
-      } catch (fallbackErr) {
-        console.error(`${MEDIA_SESSION_LOG_PREFIX} Metadata failed entirely:`, fallbackErr);
-        return;
-      }
-    }
-
-    this.updatePlaybackState();
-    this.updatePositionState();
-  }
-  clearMetadata() {
-    if (!this.supported) return;
-
-    this.pendingMetadata = null;
-    navigator.mediaSession.metadata = null;
-    navigator.mediaSession.playbackState = "none";
-
-    if (!("setPositionState" in navigator.mediaSession)) return;
-
-    try {
-      navigator.mediaSession.setPositionState();
-    } catch (err) {
-      console.warn(`${MEDIA_SESSION_LOG_PREFIX} clearMetadata setPositionState failed:`, err);
-    }
-  }
-
-  // //////////////////////////////////////////////////////////////////////
-  // Capability checks
-  // //////////////////////////////////////////////////////////////////////
-  isSupported() {
-    return (
-      typeof navigator !== "undefined" &&
-      "mediaSession" in navigator &&
-      typeof window !== "undefined" &&
-      typeof window.MediaMetadata === "function"
-    );
-  }
-  isValidPosition(duration, position, rate) {
-    return (
-      Number.isFinite(duration) &&
-      duration > 0 &&
-      Number.isFinite(position) &&
-      position >= 0 &&
-      Number.isFinite(rate) &&
-      rate > 0
-    );
-  }
-  detectMimeType(url) {
-    const path = url.split("?")[0].split("#")[0].toLowerCase();
-
-    if (path.endsWith(".jpg") || path.endsWith(".jpeg")) return "image/jpeg";
-    if (path.endsWith(".png")) return "image/png";
-    if (path.endsWith(".webp")) return "image/webp";
-    if (path.endsWith(".avif")) return "image/avif";
-    if (path.endsWith(".gif")) return "image/gif";
-    if (path.endsWith(".svg")) return "image/svg+xml";
-
-    return null;
-  }
-  resolveSong(song) {
-    if (song.title && song.artist && song.artwork) return song;
-    const enriched = this.state?.getSongById?.(song.id);
-    return enriched ? { ...song, ...enriched } : song;
-  }
-
-  // //////////////////////////////////////////////////////////////////////
-  // Action handlers
-  // //////////////////////////////////////////////////////////////////////
-  setupActions() {
-    const ms = navigator.mediaSession;
-    if (!ms) return;
-
-    const safeHandler = (action, handler) => {
-      try {
-        ms.setActionHandler(action, handler);
-      } catch {
-        console.warn(`${MEDIA_SESSION_LOG_PREFIX} Action not supported:`, action);
-      }
-    };
-
-    const seekBy = (delta) => {
-      this.seekTo(this.audio.currentTime + delta);
-    };
-
-    safeHandler("play", () => this.audioPlayer.togglePlay?.());
-    safeHandler("pause", () => this.audioPlayer.togglePlay?.());
-    safeHandler("previoustrack", () => this.audioPlayer.skipBack?.());
-    safeHandler("nexttrack", () => this.audioPlayer.skipForward?.());
-
-    safeHandler("seekbackward", (details) => {
-      const offset = details?.seekOffset ?? MEDIA_SESSION_DEFAULT_SEEK_OFFSET;
-      seekBy(-offset);
-    });
-
-    safeHandler("seekforward", (details) => {
-      const offset = details?.seekOffset ?? MEDIA_SESSION_DEFAULT_SEEK_OFFSET;
-      seekBy(offset);
-    });
-
-    safeHandler("seekto", (details) => {
-      if (details?.seekTime == null) return;
-      this.seekTo(details.seekTime);
-    });
-
-    safeHandler("stop", () => {
-      this.audio.pause();
-      this.audio.currentTime = 0;
-      this.state.isPlaying = false;
-      this.clearMetadata();
-    });
-  }
-  attachAudio() {
-    for (const [eventName, handler] of this.audioListeners) {
-      this.audio.addEventListener(eventName, handler);
-    }
-  }
-
-  detachAudio() {
-    for (const [eventName, handler] of this.audioListeners) {
-      this.audio.removeEventListener(eventName, handler);
-    }
-  }
   destroy() {
     if (!this.supported) return;
 
-    this.detachAudio();
-    document.removeEventListener("visibilitychange", this.onVisibilityChange);
-    this.clearMetadata();
+    this.binding.detach();
+    document.removeEventListener("visibilitychange", this.handlers.visibility);
+    this.metadata.clear();
   }
 }
 
-// ////////////////////////////////////////////////////////////////////////
-// PlayerManager
-// ////////////////////////////////////////////////////////////////////////
-/** Renders the mini player and full player drawer, and binds their controls. */
 class PlayerManager {
   constructor(ui) {
     this.ui = ui;
-    this.coverBufferVisible = false;
-    this.sleepBadgeTimer = null;
-    this.dragQueueIdx = null;
-    this.rafId = null;
-    this.eventsBound = false;
-    this.videoKeyBound = false;
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Event wiring
-  // //////////////////////////////////////////////////////////////////////
-  /** Subscribe the UI to playback events (idempotent). */
-  bindAudioEvents() {
-    if (this.eventsBound) return;
+  status = {
+    coverBufferVisible: false,
+    sleepBadgeTimer: null,
+    dragQueueIdx: null,
+    rafId: null,
+    eventsBound: false,
+    videoKeyBound: false,
+    videoKeyHandler: null,
+  };
 
-    const ap = this.ui.audioPlayer;
-    if (!ap) return;
-    this.eventsBound = true;
+  audioEvents = {
+    bind: () => {
+      if (this.status.eventsBound) return;
 
-    ap.on("play", () => {
-      this.setPlayingUI(true);
-      this.startProgressLoop();
-    });
+      const player = this.ui.audioPlayer;
+      if (!player) return;
 
-    ap.on("pause", () => {
-      this.setPlayingUI(false);
-      this.stopProgressLoop();
-    });
+      this.status.eventsBound = true;
 
-    ap.on("timeupdate", () => this.updateProgressOnly());
-    ap.on("loadedmetadata", () => this.updateProgressOnly());
-    ap.on("durationchange", () => this.updateProgressOnly());
+      player.on("play", () => {
+        this.controls.playing(true);
+        this.progress.start();
+      });
 
-    ap.on("songchange", () => {
-      this.ui.videoController?.onSongChange?.();
-      this.renderMiniPlayer();
-      if (this.ui.state.isDrawerOpen) this.renderFullPlayer();
-      this.updateProgressOnly();
-    });
+      player.on("pause", () => {
+        this.controls.playing(false);
+        this.progress.stop();
+      });
 
-    ap.on("error", () => {
-      this.applyPlaybackErrorState();
-      this.hideCoverBuffer();
-    });
+      player.on("timeupdate", () => this.progress.update());
+      player.on("loadedmetadata", () => this.progress.update());
+      player.on("durationchange", () => this.progress.update());
 
-    ap.on("volumechange", () => this.updateProgressOnly());
+      player.on("songchange", () => {
+        this.ui.videoController?.onSongChange?.();
+        this.mini.render();
+        if (this.ui.state.isDrawerOpen) this.render.full();
+        this.progress.update();
+      });
 
-    this.setPlayingUI(!!this.ui.state.isPlaying);
-    this.updateProgressOnly();
-    if (this.ui.state.isPlaying) this.startProgressLoop();
-  }
+      player.on("error", () => {
+        this.errors.apply();
+        this.cover.hide();
+      });
 
-  startProgressLoop() {
-    if (this.rafId) return;
-    const tick = () => {
-      this.updateProgressOnly();
-      this.rafId = requestAnimationFrame(tick);
-    };
-    this.rafId = requestAnimationFrame(tick);
-  }
+      player.on("volumechange", () => this.progress.update());
 
-  stopProgressLoop() {
-    if (this.rafId) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
-    this.updateProgressOnly();
-  }
+      this.controls.playing(!!this.ui.state.isPlaying);
+      this.progress.update();
+      if (this.ui.state.isPlaying) this.progress.start();
+    },
+  };
 
-  // //////////////////////////////////////////////////////////////////////
-  // Mini player and progress
-  // //////////////////////////////////////////////////////////////////////
-  setPlayingUI(isPlaying) {
-    const label = `<span class="miniToggleLabel">${isPlaying ? "Pause" : "Play"}</span>`;
-    const playSVG = Icons.player.play(22);
-    const pauseSVG = Icons.player.pause(22);
+  progress = {
+    update: () => {
+      const state = this.ui.state;
+      const pct = state.duration ? (state.currentTime / state.duration) * 100 : 0;
+      const width = `${pct}%`;
+      const current = state.formatTime(state.currentTime);
+      const total = state.formatTime(state.duration);
 
-    const miniBtn = document.getElementById(ElementIds.PLAY_PAUSE_MINI);
-    if (miniBtn) miniBtn.innerHTML = (isPlaying ? pauseSVG : playSVG) + label;
+      const mini = DOM.id(ElementIds.MINI_PROGRESS);
+      if (mini) mini.style.width = width;
 
-    window.appShell?.syncRailPlayer?.();
+      const fill = document.getElementById(ElementIds.PROGRESS_FILL);
+      if (fill) fill.style.width = width;
 
-    const drawerBtn = document.getElementById(ElementIds.PLAY_PAUSE_DRAWER);
-    if (drawerBtn) {
-      drawerBtn.classList.toggle("playing", isPlaying);
-      drawerBtn.innerHTML = isPlaying ? Icons.player.pause(32) : Icons.player.play(32);
-    }
-  }
+      const currentLabel = DOM.id(ElementIds.DRAWER_CURRENT_TIME);
+      if (currentLabel) currentLabel.textContent = current;
 
-  updateProgressOnly() {
-    const state = this.ui.state;
-    const pct = state.duration ? (state.currentTime / state.duration) * 100 : 0;
-    const pctStr = `${pct}%`;
-    const cur = state.formatTime(state.currentTime);
-    const total = state.formatTime(state.duration);
+      const totalLabel = document.getElementById(ElementIds.TOTAL_TIME);
+      if (totalLabel) totalLabel.textContent = total;
 
-    const miniProgress = DOM.id(ElementIds.MINI_PROGRESS);
-    if (miniProgress) miniProgress.style.width = pctStr;
+      window.appShell?.syncRailProgress?.(width, current, total);
+    },
 
-    const progressFill = document.getElementById(ElementIds.PROGRESS_FILL);
-    if (progressFill) progressFill.style.width = pctStr;
+    start: () => {
+      if (this.status.rafId) return;
 
-    const curEl = DOM.id(ElementIds.DRAWER_CURRENT_TIME);
-    if (curEl) curEl.textContent = cur;
+      const tick = () => {
+        this.progress.update();
+        this.status.rafId = requestAnimationFrame(tick);
+      };
 
-    const totalEl = document.getElementById(ElementIds.TOTAL_TIME);
-    if (totalEl) totalEl.textContent = total;
+      this.status.rafId = requestAnimationFrame(tick);
+    },
 
-    window.appShell?.syncRailProgress?.(pctStr, cur, total);
-  }
+    stop: () => {
+      if (this.status.rafId) {
+        cancelAnimationFrame(this.status.rafId);
+        this.status.rafId = null;
+      }
 
-  showCoverBuffer() {
-    this.coverBufferVisible = true;
-    const cover = document.querySelector("#player-bar-container .mini-cover");
-    if (!cover) return;
-    if (cover.querySelector(".mini-cover-buffer")) return;
+      this.progress.update();
+    },
+  };
 
-    const overlay = document.createElement("div");
-    overlay.className = "mini-cover-buffer";
-    const circle = document.createElement("div");
-    circle.className = "spnr-circle";
-    overlay.appendChild(circle);
-    cover.appendChild(overlay);
-  }
+  controls = {
+    playing: (isPlaying) => {
+      const label = `<span class="miniToggleLabel">${isPlaying ? "Pause" : "Play"}</span>`;
+      const play = Icons.player.play(22);
+      const pause = Icons.player.pause(22);
 
-  hideCoverBuffer() {
-    this.coverBufferVisible = false;
-    document
-      .querySelectorAll("#player-bar-container .mini-cover-buffer")
-      .forEach((el) => el.remove());
-  }
+      const mini = DOM.id(ElementIds.PLAY_PAUSE_MINI);
+      if (mini) mini.innerHTML = (isPlaying ? pause : play) + label;
 
-  applyPlaybackErrorState() {
-    const state = this.ui.state;
-    const hasError = !!(state.audioError && state.currentSong && state.audioError === state.currentSong.id);
+      window.appShell?.syncRailPlayer?.();
 
-    if (hasError) this.hideCoverBuffer();
+      const drawer = DOM.id(ElementIds.PLAY_PAUSE_DRAWER);
+      if (drawer) {
+        drawer.classList.toggle("playing", isPlaying);
+        drawer.innerHTML = isPlaying ? Icons.player.pause(32) : Icons.player.play(32);
+      }
+    },
+  };
 
-    const miniInner = document.querySelector("#player-bar-container .mini-player-inner");
-    if (miniInner) miniInner.classList.toggle("audio-missing", hasError);
+  cover = {
+    show: () => {
+      this.status.coverBufferVisible = true;
 
-    [
-      "toggle-play-mini",
-      "skip-forward-mini",
-      "play-pause-drawer",
-      "prev-btn",
-      "next-btn",
-      "shuffle-btn",
-      "like-btn",
-    ].forEach((id) => {
-      const btn = document.getElementById(id);
-      if (!btn) return;
-      if (hasError) btn.setAttribute("disabled", "");
-      else if (state.currentSong) btn.removeAttribute("disabled");
-    });
-  }
+      const cover = document.querySelector("#player-bar-container .mini-cover");
+      if (!cover) return;
+      if (cover.querySelector(".mini-cover-buffer")) return;
 
-  openDrawer() {
-    this.ui.state.isDrawerOpen = true;
-    document.getElementById(ElementIds.PLAYER_DRAWER_OVERLAY).classList.add("open");
-    this.renderFullPlayer();
-  }
+      const overlay = document.createElement("div");
+      overlay.className = "mini-cover-buffer";
 
-  closeDrawer() {
-    if (this.ui.state.isVideoOpen) this.ui.videoController?.close({ resumeAudio: false });
+      const circle = document.createElement("div");
+      circle.className = "spnr-circle";
 
-    this.ui.state.isDrawerOpen = false;
-    this.ui.state.isQueueOpen = false;
-    this.ui.state.isLyricsOpen = false;
+      overlay.appendChild(circle);
+      cover.appendChild(overlay);
+    },
 
-    document.getElementById(ElementIds.PLAYER_DRAWER_OVERLAY).classList.remove("open");
+    hide: () => {
+      this.status.coverBufferVisible = false;
+      document
+        .querySelectorAll("#player-bar-container .mini-cover-buffer")
+        .forEach((element) => element.remove());
+    },
+  };
 
-    const drawer = document.getElementById(ElementIds.PLAYER_DRAWER);
-    if (drawer) {
-      drawer.classList.remove("open");
-      setTimeout(() => drawer.remove(), 500);
-    }
-  }
+  errors = {
+    apply: () => {
+      const state = this.ui.state;
+      const hasError = !!(
+        state.audioError
+        && state.currentSong
+        && state.audioError === state.currentSong.id
+      );
 
-  /** Re-render the mini player and bind its controls. */
-  renderMiniPlayer() {
-    this.bindAudioEvents();
+      if (hasError) this.cover.hide();
 
-    const container = DOM.id(ElementIds.PLAYER_BAR);
-    const state = this.ui.state;
-    const currentSong = state.currentSong;
-    const progress =
-      currentSong && state.duration ? (state.currentTime / state.duration) * 100 : 0;
+      const inner = document.querySelector("#player-bar-container .mini-player-inner");
+      if (inner) inner.classList.toggle("audio-missing", hasError);
 
-    const pauseSVG = Icons.player.pause(22);
-    const playSVG = Icons.player.play(22);
-    const skipSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512" width="20" height="20"><path opacity=".4" fill="currentColor" d="M0 72L0 440c0 14.7 8.1 28.2 21 35.2s28.7 6.3 41-1.8l258-169.6 0-95.7-258-169.6c-12.3-8.1-28-8.8-41-1.8S0 57.3 0 72z"/><path fill="currentColor" d="M352 32l0 0c17.7 0 32 14.3 32 32l0 384c0 17.7-14.3 32-32 32l0 0c-17.7 0-32-14.3-32-32l0-384c0-17.7 14.3-32 32-32z"/></svg>`;
+      [
+        ElementIds.PLAY_PAUSE_MINI,
+        ElementIds.SKIP_FORWARD_MINI,
+        ElementIds.PLAY_PAUSE_DRAWER,
+        ElementIds.PREVIOUS_BUTTON,
+        ElementIds.NEXT_BUTTON,
+        ElementIds.SHUFFLE_BUTTON,
+        ElementIds.LIKE_BUTTON,
+      ].forEach((id) => {
+        const button = document.getElementById(id);
+        if (!button) return;
 
-    const defaultCover = Config.DEFAULT_COVER;
-    const artwork = currentSong ? currentSong.coverUrl || defaultCover : defaultCover;
-    const title = currentSong ? currentSong.title : "MyBeats";
-    const artistDisplay = currentSong ? this.ui.artistNameTooltip(currentSong.artistId) : "Music";
-    const isFav = currentSong ? this.ui.favorites.isSong(currentSong.id) : false;
+        if (hasError) button.setAttribute("disabled", "");
+        else if (state.currentSong) button.removeAttribute("disabled");
+      });
+    },
+  };
 
-    container.innerHTML = `
-      <div data-player="mini" class="mini-player">
-        <div class="mini-player-inner" id="open-drawer">
-          <div class="track"><div class="mini-progress" id="mini-progress" style="width: ${progress}%;"></div></div>
-          <div class="bar">
-            <div class="mini-cover cover"><img src="${artwork}" class="mini-cover-img" onerror="this.style.display='none'"></div>
-            <div class="info">
-              <p class="title">${title}</p>
-              <p class="sub">${artistDisplay}</p>
-            </div>
-            <div class="actions">
-              <button id="fav-mini" class="${isFav ? "favorited" : ""}" ${!currentSong ? "disabled" : ""}>${currentSong ? this.ui.likeStatus("song", isFav, false, null) : '<i class="fa-solid fa-heart not-liked-icon"></i>'}</button>
-              <button id="toggle-play-mini" class="toggle" ${!currentSong ? "disabled" : ""}>${currentSong ? (state.isPlaying ? pauseSVG : playSVG) : playSVG}<span class="miniToggleLabel">${state.isPlaying && currentSong ? "Pause" : "Play"}</span></button>
-              <button id="skip-forward-mini" ${!currentSong ? "disabled" : ""}>${skipSVG}</button>
+  drawer = {
+    open: () => {
+      this.ui.state.isDrawerOpen = true;
+      DOM.id(ElementIds.PLAYER_DRAWER_OVERLAY).classList.add("open");
+      this.render.full();
+    },
+
+    close: () => {
+      if (this.ui.state.isVideoOpen) this.ui.videoController?.close({ resumeAudio: false });
+
+      this.ui.state.isDrawerOpen = false;
+      this.ui.state.isQueueOpen = false;
+      this.ui.state.isLyricsOpen = false;
+
+      DOM.id(ElementIds.PLAYER_DRAWER_OVERLAY).classList.remove("open");
+
+      const drawer = DOM.id(ElementIds.PLAYER_DRAWER);
+      if (drawer) {
+        drawer.classList.remove("open");
+        setTimeout(() => drawer.remove(), 500);
+      }
+    },
+  };
+
+  mini = {
+    render: () => {
+      this.audioEvents.bind();
+
+      const container = DOM.id(ElementIds.PLAYER_BAR);
+      const state = this.ui.state;
+      const currentSong = state.currentSong;
+      const progress =
+        currentSong && state.duration ? (state.currentTime / state.duration) * 100 : 0;
+
+      const pause = Icons.player.pause(22);
+      const play = Icons.player.play(22);
+      const skip = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512" width="20" height="20"><path opacity=".4" fill="currentColor" d="M0 72L0 440c0 14.7 8.1 28.2 21 35.2s28.7 6.3 41-1.8l258-169.6 0-95.7-258-169.6c-12.3-8.1-28-8.8-41-1.8S0 57.3 0 72z"/><path fill="currentColor" d="M352 32l0 0c17.7 0 32 14.3 32 32l0 384c0 17.7-14.3 32-32 32l0 0c-17.7 0-32-14.3-32-32l0-384c0-17.7 14.3-32 32-32z"/></svg>`;
+
+      const defaultCover = Config.DEFAULT_COVER;
+      const artwork = currentSong ? currentSong.coverUrl || defaultCover : defaultCover;
+      const title = currentSong ? currentSong.title : "MyBeats";
+      const artistDisplay = currentSong
+        ? this.ui.artistNameTooltip(currentSong.artistId)
+        : "Music";
+      const isFav = currentSong ? this.ui.favorites.isSong(currentSong.id) : false;
+
+      container.innerHTML = `
+        <div data-player="mini" class="mini-player">
+          <div class="mini-player-inner" id="open-drawer">
+            <div class="track"><div class="mini-progress" id="mini-progress" style="width: ${progress}%;"></div></div>
+            <div class="bar">
+              <div class="mini-cover cover"><img src="${artwork}" class="mini-cover-img" onerror="this.style.display='none'"></div>
+              <div class="info">
+                <p class="title">${title}</p>
+                <p class="sub">${artistDisplay}</p>
+              </div>
+              <div class="actions">
+                <button id="fav-mini" class="${isFav ? "favorited" : ""}" ${!currentSong ? "disabled" : ""}>${currentSong ? this.ui.likeStatus("song", isFav, false, null) : '<i class="fa-solid fa-heart not-liked-icon"></i>'}</button>
+                <button id="toggle-play-mini" class="toggle" ${!currentSong ? "disabled" : ""}>${currentSong ? (state.isPlaying ? pause : play) : play}<span class="miniToggleLabel">${state.isPlaying && currentSong ? "Pause" : "Play"}</span></button>
+                <button id="skip-forward-mini" ${!currentSong ? "disabled" : ""}>${skip}</button>
+              </div>
             </div>
           </div>
         </div>
-      </div>
-    `;
+      `;
 
-    const openDrawerBtn = DOM.id(ElementIds.OPEN_DRAWER);
-    if (openDrawerBtn) openDrawerBtn.onclick = () => this.ui.openPlayerDrawer();
+      const openDrawer = DOM.id(ElementIds.OPEN_DRAWER);
+      if (openDrawer) openDrawer.onclick = () => this.ui.openPlayerDrawer();
 
-    if (currentSong) {
-      const favBtn = DOM.id(ElementIds.MINI_FAVOURITE);
-      if (favBtn) {
-        favBtn.dataset.favSong = currentSong.id;
-        window.heartManager?.bindAll(container);
-      }
+      if (currentSong) {
+        const favourite = DOM.id(ElementIds.MINI_FAVOURITE);
+        if (favourite) {
+          favourite.dataset.favSong = currentSong.id;
+          window.heartManager?.bindAll(container);
+        }
 
-      const toggleBtn = document.getElementById(ElementIds.PLAY_PAUSE_MINI);
-      if (toggleBtn) {
-        toggleBtn.onclick = (e) => {
-          e.stopPropagation();
-          this.ui.audioPlayer.togglePlay();
-        };
-      }
+        const toggle = DOM.id(ElementIds.PLAY_PAUSE_MINI);
+        if (toggle) {
+          toggle.onclick = (event) => {
+            event.stopPropagation();
+            this.ui.audioPlayer.togglePlay();
+          };
+        }
 
-      const skipBtn = DOM.id(ElementIds.SKIP_FORWARD_MINI);
-      if (skipBtn) {
-        skipBtn.onclick = (e) => {
-          e.stopPropagation();
-          this.ui.audioPlayer.skipForward();
-        };
-      }
-    }
-
-    this.applyPlaybackErrorState();
-    if (this.coverBufferVisible) this.showCoverBuffer();
-
-    window.appShell?.syncRailPlayer?.();
-  }
-
-  // //////////////////////////////////////////////////////////////////////
-  // Full player drawer
-  // //////////////////////////////////////////////////////////////////////
-  /** Open or refresh the full player drawer for the current song. */
-  renderFullPlayer() {
-    const oldDrawer = document.getElementById(ElementIds.PLAYER_DRAWER);
-    const state = this.ui.state;
-    const song = state.currentSong;
-
-    if (oldDrawer && song) {
-      const oldImg = oldDrawer.querySelector(".album-art");
-      if (oldImg) {
-        const currentSrc = oldImg.getAttribute("src");
-        if (currentSrc === song.coverUrl) {
-          // Buttons are already bound; rebinding here duplicates every
-          // listener each time a track from the same album starts.
-          this.softUpdateDrawer(oldDrawer);
-          return;
+        const forward = DOM.id(ElementIds.SKIP_FORWARD_MINI);
+        if (forward) {
+          forward.onclick = (event) => {
+            event.stopPropagation();
+            this.ui.audioPlayer.skipForward();
+          };
         }
       }
-    }
 
-    document.getElementById(ElementIds.PLAYER_DRAWER)?.remove();
+      this.errors.apply();
+      if (this.status.coverBufferVisible) this.cover.show();
 
-    const defaultCover = Config.DEFAULT_COVER;
-    const title = song ? song.title : "MyBeats";
-    const artistDisplay = song ? this.ui.artistNameTooltip(song.artistId) : "Music";
-    const artwork = song ? song.coverUrl || defaultCover : defaultCover;
-    const progress = song && state.duration ? (state.currentTime / state.duration) * 100 : 0;
-    const isPlaying = song ? state.isPlaying : false;
-    const isFav = song ? this.ui.favorites.isSong(song.id) : false;
-    const disabledAttr = !song ? 'disabled style="opacity:0.5"' : "";
-    const pauseSVG = Icons.player.pause(32);
-    const playSVG = Icons.player.play(32);
+      window.appShell?.syncRailPlayer?.();
+    },
+  };
+
+  render = {
+    full: () => {
+      const oldDrawer = DOM.id(ElementIds.PLAYER_DRAWER);
+      const state = this.ui.state;
+      const song = state.currentSong;
+
+      if (oldDrawer && song) {
+        const oldImage = oldDrawer.querySelector(".album-art");
+
+        if (oldImage) {
+          const currentSrc = oldImage.getAttribute("src");
+
+          if (currentSrc === song.coverUrl) {
+            this.render.soft(oldDrawer);
+            return;
+          }
+        }
+      }
+
+      DOM.id(ElementIds.PLAYER_DRAWER)?.remove();
+
+      const defaultCover = Config.DEFAULT_COVER;
+      const title = song ? song.title : "MyBeats";
+      const artistDisplay = song ? this.ui.artistNameTooltip(song.artistId) : "Music";
+      const artwork = song ? song.coverUrl || defaultCover : defaultCover;
+      const progress = song && state.duration ? (state.currentTime / state.duration) * 100 : 0;
+      const isPlaying = song ? state.isPlaying : false;
+      const isFav = song ? this.ui.favorites.isSong(song.id) : false;
+      const disabled = !song ? 'disabled style="opacity:0.5"' : "";
+      const pause = Icons.player.pause(32);
+      const play = Icons.player.play(32);
 
     document.body.insertAdjacentHTML(
       "beforeend",
@@ -1106,14 +1116,14 @@ class PlayerManager {
         </div>
         <div class="control-panel">
           <div class="extra-controls">
-            <button class="control-btn" id="share-btn" aria-label="Share" ${disabledAttr}>
+            <button class="control-btn" id="share-btn" aria-label="Share" ${disabled}>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
             </button>
-            <button class="control-btn" id="video-btn" aria-label="Watch Video" title="Watch Video" ${disabledAttr}>
+            <button class="control-btn" id="video-btn" aria-label="Watch Video" title="Watch Video" ${disabled}>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="3"/><polygon points="10,9 16,12 10,15" fill="currentColor" stroke="none"/><path d="M16 10l5-3v10l-5-3"/></svg>
             </button>
-            <button class="speed-btn" id="speed-btn" ${disabledAttr}>${state.playbackRate}x</button>
-            <button class="control-btn" id="sleep-btn" aria-label="Sleep Timer" ${disabledAttr}>
+            <button class="speed-btn" id="speed-btn" ${disabled}>${state.playbackRate}x</button>
+            <button class="control-btn" id="sleep-btn" aria-label="Sleep Timer" ${disabled}>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
             </button>
           </div>
@@ -1125,15 +1135,15 @@ class PlayerManager {
             </div>
           </div>
           <div class="controls">
-            <button class="control-btn ${state.isShuffled ? "active" : ""}" id="shuffle-btn" ${disabledAttr}>${Icons.player.shuffle(22)}</button>
-            <button class="control-btn" id="prev-btn" ${disabledAttr}>
+            <button class="control-btn ${state.isShuffled ? "active" : ""}" id="shuffle-btn" ${disabled}>${Icons.player.shuffle(22)}</button>
+            <button class="control-btn" id="prev-btn" ${disabled}>
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512" width="28" height="28"><path opacity=".4" fill="currentColor" d="M64 208.1l0 95.7 258 169.6c12.3 8.1 28 8.8 41 1.8s21-20.5 21-35.2l0-368c0-14.7-8.1-28.2-21-35.2s-28.7-6.3-41 1.8L64 208.1z"/><path fill="currentColor" d="M32 32l0 0C14.3 32 0 46.3 0 64L0 448c0 17.7 14.3 32 32 32l0 0c17.7 0 32-14.3 32-32L64 64c0-17.7-14.3-32-32-32z"/></svg>
             </button>
-            <button class="play-btn ${isPlaying ? "playing" : ""}" id="play-pause-drawer" ${disabledAttr}>${isPlaying ? pauseSVG : playSVG}</button>
-            <button class="control-btn" id="next-btn" ${disabledAttr}>
+            <button class="play-btn ${isPlaying ? "playing" : ""}" id="play-pause-drawer" ${disabled}>${isPlaying ? pause : play}</button>
+            <button class="control-btn" id="next-btn" ${disabled}>
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512" width="28" height="28"><path opacity=".4" fill="currentColor" d="M0 72L0 440c0 14.7 8.1 28.2 21 35.2s28.7 6.3 41-1.8l258-169.6 0-95.7-258-169.6c-12.3-8.1-28-8.8-41-1.8S0 57.3 0 72z"/><path fill="currentColor" d="M352 32l0 0c17.7 0 32 14.3 32 32l0 384c0 17.7-14.3 32-32 32l0 0c-17.7 0-32-14.3-32-32l0-384c0-17.7 14.3-32 32-32z"/></svg>
             </button>
-            <button class="control-btn ${isFav ? "favorited" : ""}" id="like-btn" data-song-id="${song?.id || ""}" ${disabledAttr}>${song ? this.ui.likeStatus("song", isFav, false, null) : '<i class="fa-solid fa-heart not-liked-icon"></i>'}</button>
+            <button class="control-btn ${isFav ? "favorited" : ""}" id="like-btn" data-song-id="${song?.id || ""}" ${disabled}>${song ? this.ui.likeStatus("song", isFav, false, null) : '<i class="fa-solid fa-heart not-liked-icon"></i>'}</button>
           </div>
         </div>
         <div class="queue-modal ${state.isQueueOpen ? "open" : ""}" id="queue-modal">
@@ -1155,833 +1165,879 @@ class PlayerManager {
         </div>
       </div>
     `
-    );
+      );
 
-    this.attachFullPlayerEvents();
-    this.renderQueueList();
+      this.events.attach();
+      this.queue.render();
 
-    if (song) this.setupVisualizer();
-    else {
-      const canvas = document.getElementById(ElementIds.VISUALIZER);
-      if (canvas) canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
-    }
-  }
-
-  softUpdateDrawer(drawer) {
-    const song = this.ui.state.currentSong;
-    if (!song) return;
-
-    const state = this.ui.state;
-    const progress = state.duration ? (state.currentTime / state.duration) * 100 : 0;
-
-    const titleEl = drawer.querySelector(".meta .title");
-    if (titleEl) titleEl.textContent = song.title;
-
-    const subEl = drawer.querySelector(".meta .sub");
-    if (subEl) subEl.innerHTML = this.ui.artistNameTooltip(song.artistId);
-
-    const fill = drawer.querySelector("#progress-fill");
-    if (fill) fill.style.width = `${progress}%`;
-
-    const curTime = drawer.querySelector("#drawer-current-time");
-    const totTime = drawer.querySelector("#total-time");
-    if (curTime) curTime.textContent = state.formatTime(state.currentTime);
-    if (totTime) totTime.textContent = state.formatTime(state.duration);
-
-    const playBtn = drawer.querySelector("#play-pause-drawer");
-    if (playBtn) {
-      playBtn.classList.toggle("playing", state.isPlaying);
-      playBtn.innerHTML = state.isPlaying ? Icons.player.pause(32) : Icons.player.play(32);
-    }
-
-    const shuffleBtn = drawer.querySelector("#shuffle-btn");
-    if (shuffleBtn) shuffleBtn.classList.toggle("active", state.isShuffled);
-
-    const likeBtn = drawer.querySelector("#like-btn");
-    if (likeBtn) {
-      likeBtn.dataset.favSong = song.id;
-      window.heartManager?.bindAll(drawer);
-    }
-
-    this.applyPlaybackErrorState();
-
-    if (this.ui.state.isVideoOpen) {
-      const drawerEl = document.getElementById(ElementIds.PLAYER_DRAWER);
-      if (drawerEl) {
-        drawerEl.querySelector("#album-wrapper")?.classList.add("video-mode");
-        this.renderVideoInfo(drawerEl);
-        this.ui.videoController?.remount?.(drawerEl);
+      if (song) {
+        this.visualizer.setup();
+      } else {
+        const canvas = DOM.id(ElementIds.VISUALIZER);
+        if (canvas) canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
       }
-    }
-  }
+    },
 
-  attachFullPlayerEvents() {
-    const song = this.ui.state.currentSong;
+    soft: (drawer) => {
+      const song = this.ui.state.currentSong;
+      if (!song) return;
 
-    document
-      .getElementById(ElementIds.CLOSE_DRAWER)
-      ?.addEventListener("click", () => this.ui.closePlayerDrawer());
-    document
-      .getElementById(ElementIds.PLAYER_DRAWER_OVERLAY)
-      ?.addEventListener("click", () => this.ui.closePlayerDrawer());
-    document.getElementById(ElementIds.QUEUE_TOGGLE)?.addEventListener("click", () => this.toggleQueue());
-    DOM.id(ElementIds.CLOSE_QUEUE)?.addEventListener("click", () => this.closeQueue());
-    document.getElementById(ElementIds.QUEUE_CLEAR)?.addEventListener("click", () => this.clearQueue());
-    document.getElementById(ElementIds.QUEUE_SAVE_PLAYLIST)
-      ?.addEventListener("click", () => this.saveQueueAsPlaylist());
+      const state = this.ui.state;
+      const progress = state.duration ? (state.currentTime / state.duration) * 100 : 0;
 
-    if (song) {
-      document
-        .getElementById(ElementIds.PLAY_PAUSE_DRAWER)
-        ?.addEventListener("click", () => this.ui.audioPlayer.togglePlay());
-      DOM.id(ElementIds.PREVIOUS_BUTTON)?.addEventListener("click", () => this.ui.audioPlayer.skipBack());
-      DOM.id(ElementIds.NEXT_BUTTON)?.addEventListener("click", () => this.ui.audioPlayer.skipForward());
-      document
-        .getElementById(ElementIds.SHUFFLE_BUTTON)
-        ?.addEventListener("click", () => this.ui.audioPlayer.toggleShuffle());
-      document.getElementById(ElementIds.SHARE_BUTTON)?.addEventListener("click", () => this.toggleShare());
-      document.getElementById(ElementIds.SPEED_BUTTON)?.addEventListener("click", () => this.cycleSpeed());
-      document.getElementById(ElementIds.SLEEP_BUTTON)?.addEventListener("click", () => this.toggleSleepTimer());
-      document.getElementById(ElementIds.ALBUM_WRAPPER)
-        ?.addEventListener("click", () => this.ui.audioPlayer.togglePlay());
-      document.getElementById(ElementIds.LYRICS_OVERLAY)?.addEventListener("click", () => this.toggleLyrics());
+      const title = drawer.querySelector(".meta .title");
+      if (title) title.textContent = song.title;
 
-      DOM.id(ElementIds.PROGRESS_CONTAINER)?.addEventListener("click", (e) => {
-        const rect = e.currentTarget.getBoundingClientRect();
-        this.ui.audioPlayer.audio.currentTime =
-          ((e.clientX - rect.left) / rect.width) * this.ui.state.duration;
-      });
+      const subtitle = drawer.querySelector(".meta .sub");
+      if (subtitle) subtitle.innerHTML = this.ui.artistNameTooltip(song.artistId);
 
-      const likeBtn = DOM.id(ElementIds.LIKE_BUTTON);
-      if (likeBtn) {
-        likeBtn.dataset.favSong = song.id;
-        window.heartManager?.bindAll(document.getElementById(ElementIds.PLAYER_DRAWER) || document);
+      const fill = drawer.querySelector("#progress-fill");
+      if (fill) fill.style.width = `${progress}%`;
+
+      const current = drawer.querySelector("#drawer-current-time");
+      const total = drawer.querySelector("#total-time");
+      if (current) current.textContent = state.formatTime(state.currentTime);
+      if (total) total.textContent = state.formatTime(state.duration);
+
+      const playButton = drawer.querySelector("#play-pause-drawer");
+      if (playButton) {
+        playButton.classList.toggle("playing", state.isPlaying);
+        playButton.innerHTML = state.isPlaying
+          ? Icons.player.pause(32)
+          : Icons.player.play(32);
       }
 
-      const drawer = document.getElementById(ElementIds.PLAYER_DRAWER);
-      this._bindDrawerGestures(drawer);
-      this.attachVideoControls();
-    }
+      const shuffle = drawer.querySelector("#shuffle-btn");
+      if (shuffle) shuffle.classList.toggle("active", state.isShuffled);
 
-    this.ui.contentEvents.attachHeartEvents();
-    this.applyPlaybackErrorState();
-    this.updateSleepBadge();
-  }
+      const like = drawer.querySelector("#like-btn");
+      if (like) {
+        like.dataset.favSong = song.id;
+        window.heartManager?.bindAll(drawer);
+      }
 
-  /** Swipe horizontally to skip tracks, up to open the queue, down to close. */
-  _bindDrawerGestures(drawer) {
-    if (!drawer) return;
+      this.errors.apply();
 
-    let touchStartX = 0;
-    let touchStartY = 0;
-    let touchStartTime = 0;
+      if (this.ui.state.isVideoOpen) {
+        const element = DOM.id(ElementIds.PLAYER_DRAWER);
 
-    drawer.addEventListener(
-      "touchstart",
-      (e) => {
-        const t = e.changedTouches[0];
-        touchStartX = t.screenX;
-        touchStartY = t.screenY;
-        touchStartTime = performance.now();
-      },
-      { passive: true }
-    );
+        if (element) {
+          element.querySelector("#album-wrapper")?.classList.add("video-mode");
+          this.video.info(element);
+          this.ui.videoController?.remount?.(element);
+        }
+      }
+    },
+  };
 
-    drawer.addEventListener(
-      "touchend",
-      (e) => {
-        const t = e.changedTouches[0];
-        const dx = t.screenX - touchStartX;
-        const dy = t.screenY - touchStartY;
-        const dt = performance.now() - touchStartTime;
-        const absDx = Math.abs(dx);
-        const absDy = Math.abs(dy);
+  events = {
+    attach: () => {
+      const song = this.ui.state.currentSong;
 
-        if (absDx > absDy && absDx > 50) {
-          const velocity = absDx / dt;
-          if (velocity > 0.4 || absDx > 120) {
-            if (dx > 0) this.ui.audioPlayer.skipBack();
-            else this.ui.audioPlayer.skipForward();
+      DOM.id(ElementIds.CLOSE_DRAWER)?.addEventListener("click", () => this.ui.closePlayerDrawer());
+      DOM.id(ElementIds.PLAYER_DRAWER_OVERLAY)?.addEventListener("click", () =>
+        this.ui.closePlayerDrawer()
+      );
+      DOM.id(ElementIds.QUEUE_TOGGLE)?.addEventListener("click", () => this.queue.toggle());
+      DOM.id(ElementIds.CLOSE_QUEUE)?.addEventListener("click", () => this.queue.close());
+      DOM.id(ElementIds.QUEUE_CLEAR)?.addEventListener("click", () => this.queue.clear());
+      DOM.id(ElementIds.QUEUE_SAVE_PLAYLIST)?.addEventListener("click", () => this.queue.save());
+
+      if (song) {
+        DOM.id(ElementIds.PLAY_PAUSE_DRAWER)?.addEventListener("click", () =>
+          this.ui.audioPlayer.togglePlay()
+        );
+        DOM.id(ElementIds.PREVIOUS_BUTTON)?.addEventListener("click", () =>
+          this.ui.audioPlayer.skipBack()
+        );
+        DOM.id(ElementIds.NEXT_BUTTON)?.addEventListener("click", () =>
+          this.ui.audioPlayer.skipForward()
+        );
+        DOM.id(ElementIds.SHUFFLE_BUTTON)?.addEventListener("click", () =>
+          this.ui.audioPlayer.toggleShuffle()
+        );
+        DOM.id(ElementIds.SHARE_BUTTON)?.addEventListener("click", () => this.share.song());
+        DOM.id(ElementIds.SPEED_BUTTON)?.addEventListener("click", () => this.speed.cycle());
+        DOM.id(ElementIds.SLEEP_BUTTON)?.addEventListener("click", () => this.sleep.menu());
+        DOM.id(ElementIds.ALBUM_WRAPPER)?.addEventListener("click", () =>
+          this.ui.audioPlayer.togglePlay()
+        );
+        DOM.id(ElementIds.LYRICS_OVERLAY)?.addEventListener("click", () => this.lyrics.toggle());
+
+        DOM.id(ElementIds.PROGRESS_CONTAINER)?.addEventListener("click", (event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          this.ui.audioPlayer.audio.currentTime =
+            ((event.clientX - rect.left) / rect.width) * this.ui.state.duration;
+        });
+
+        const like = DOM.id(ElementIds.LIKE_BUTTON);
+        if (like) {
+          like.dataset.favSong = song.id;
+          window.heartManager?.bindAll(DOM.id(ElementIds.PLAYER_DRAWER) || document);
+        }
+
+        this.gestures.bind(DOM.id(ElementIds.PLAYER_DRAWER));
+        this.video.controls();
+      }
+
+      this.ui.contentEvents.attachHeartEvents();
+      this.errors.apply();
+      this.sleep.badge();
+    },
+  };
+
+  gestures = {
+    bind: (drawer) => {
+      if (!drawer) return;
+
+      let startX = 0;
+      let startY = 0;
+      let startTime = 0;
+
+      drawer.addEventListener(
+        "touchstart",
+        (event) => {
+          const touch = event.changedTouches[0];
+          startX = touch.screenX;
+          startY = touch.screenY;
+          startTime = performance.now();
+        },
+        { passive: true }
+      );
+
+      drawer.addEventListener(
+        "touchend",
+        (event) => {
+          const touch = event.changedTouches[0];
+          const dx = touch.screenX - startX;
+          const dy = touch.screenY - startY;
+          const elapsed = performance.now() - startTime;
+          const absX = Math.abs(dx);
+          const absY = Math.abs(dy);
+
+          if (absX > absY && absX > 50) {
+            const velocity = absX / elapsed;
+
+            if (velocity > 0.4 || absX > 120) {
+              if (dx > 0) this.ui.audioPlayer.skipBack();
+              else this.ui.audioPlayer.skipForward();
+            }
+
+            return;
           }
-          return;
-        }
 
-        if (dy < -80 && absDy > absDx) {
-          this.openQueue();
-          return;
-        }
-
-        if (
-          dy > 80 &&
-          absDy > absDx &&
-          touchStartY < drawer.getBoundingClientRect().top + 120
-        ) {
-          this.ui.closePlayerDrawer();
-        }
-      },
-      { passive: true }
-    );
-  }
-
-  attachVideoControls() {
-    const drawer = document.getElementById(ElementIds.PLAYER_DRAWER);
-    if (!drawer) return;
-
-    const btn = drawer.querySelector("#video-btn");
-    if (btn && !btn.videoBound) {
-      btn.videoBound = true;
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        this.ui.videoController?.toggle();
-      });
-    }
-
-    const wrapper = drawer.querySelector("#album-wrapper");
-    if (wrapper && !wrapper.videoLongPressBound) {
-      wrapper.videoLongPressBound = true;
-
-      let pressTimer = null;
-      let longPressFired = false;
-
-      const start = (e) => {
-        if (this.ui.state.isVideoOpen) return;
-        if (e.button != null && e.button !== 0) return;
-        longPressFired = false;
-        pressTimer = setTimeout(() => {
-          longPressFired = true;
-          if (navigator.vibrate) {
-            try {
-              navigator.vibrate(15);
-            } catch {}
+          if (dy < -80 && absY > absX) {
+            this.queue.open();
+            return;
           }
+
+          if (dy > 80 && absY > absX && startY < drawer.getBoundingClientRect().top + 120) {
+            this.ui.closePlayerDrawer();
+          }
+        },
+        { passive: true }
+      );
+    },
+  };
+
+  video = {
+    controls: () => {
+      const drawer = DOM.id(ElementIds.PLAYER_DRAWER);
+      if (!drawer) return;
+
+      const button = drawer.querySelector("#video-btn");
+      if (button && !button.videoBound) {
+        button.videoBound = true;
+        button.addEventListener("click", (event) => {
+          event.stopPropagation();
+          event.preventDefault();
           this.ui.videoController?.toggle();
-        }, 550);
-      };
+        });
+      }
 
-      const cancel = () => {
-        if (pressTimer) {
+      const wrapper = drawer.querySelector("#album-wrapper");
+      if (wrapper && !wrapper.videoLongPressBound) {
+        wrapper.videoLongPressBound = true;
+
+        let pressTimer = null;
+        let fired = false;
+
+        const start = (event) => {
+          if (this.ui.state.isVideoOpen) return;
+          if (event.button != null && event.button !== 0) return;
+
+          fired = false;
+          pressTimer = setTimeout(() => {
+            fired = true;
+
+            if (navigator.vibrate) {
+              try {
+                navigator.vibrate(15);
+              } catch {}
+            }
+
+            this.ui.videoController?.toggle();
+          }, 550);
+        };
+
+        const cancel = () => {
+          if (!pressTimer) return;
+
           clearTimeout(pressTimer);
           pressTimer = null;
-        }
-      };
+        };
 
-      wrapper.addEventListener("pointerdown", start, { passive: true });
-      wrapper.addEventListener("pointerup", cancel);
-      wrapper.addEventListener("pointercancel", cancel);
-      wrapper.addEventListener("pointerleave", cancel);
+        wrapper.addEventListener("pointerdown", start, { passive: true });
+        wrapper.addEventListener("pointerup", cancel);
+        wrapper.addEventListener("pointercancel", cancel);
+        wrapper.addEventListener("pointerleave", cancel);
 
-      wrapper.addEventListener(
-        "click",
-        (e) => {
-          if (longPressFired) {
-            e.stopImmediatePropagation();
-            e.preventDefault();
-            longPressFired = false;
+        wrapper.addEventListener(
+          "click",
+          (event) => {
+            if (!fired) return;
+
+            event.stopImmediatePropagation();
+            event.preventDefault();
+            fired = false;
+          },
+          true
+        );
+      }
+
+      if (!this.status.videoKeyBound) {
+        this.status.videoKeyBound = true;
+
+        this.status.videoKeyHandler = (event) => {
+          const tag = ((event.target && event.target.tagName) || "").toUpperCase();
+          if (tag === "INPUT" || tag === "TEXTAREA") return;
+          if (event.target && event.target.isContentEditable) return;
+          if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+          if (event.code === "KeyV" && this.ui.state.isDrawerOpen) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.ui.videoController?.toggle();
+            return;
           }
-        },
-        true
-      );
-    }
 
-    if (!this.videoKeyBound) {
-      this.videoKeyBound = true;
-      this.onVideoKey = (e) => {
-        const tag = ((e.target && e.target.tagName) || "").toUpperCase();
-        if (tag === "INPUT" || tag === "TEXTAREA" || (e.target && e.target.isContentEditable)) return;
-        if (e.ctrlKey || e.metaKey || e.altKey) return;
-
-        if (e.code === "KeyV" && this.ui.state.isDrawerOpen) {
-          e.preventDefault();
-          e.stopPropagation();
-          this.ui.videoController?.toggle();
-          return;
-        }
-
-        if (e.code === "Space" && this.ui.state.isVideoOpen) {
-          e.preventDefault();
-          e.stopPropagation();
-          this.ui.videoController?.toggleVideoPlayback();
-        }
-      };
-      window.addEventListener("keydown", this.onVideoKey, true);
-    }
-
-    const host = drawer.querySelector(".yt-player-host");
-    if (host && !host.videoSwipeBound) {
-      host.videoSwipeBound = true;
-
-      let sx = 0;
-      let sy = 0;
-      let st = 0;
-
-      host.addEventListener(
-        "touchstart",
-        (e) => {
-          const t = e.changedTouches[0];
-          sx = t.screenX;
-          sy = t.screenY;
-          st = performance.now();
-        },
-        { passive: true }
-      );
-
-      host.addEventListener(
-        "touchend",
-        (e) => {
-          const t = e.changedTouches[0];
-          const dx = t.screenX - sx;
-          const dy = t.screenY - sy;
-          const dt = performance.now() - st;
-
-          if (dy > 90 && Math.abs(dy) > Math.abs(dx) && dy / Math.max(dt, 1) > 0.35) {
-            e.stopPropagation();
-            e.preventDefault();
-            this.ui.videoController?.close();
+          if (event.code === "Space" && this.ui.state.isVideoOpen) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.ui.videoController?.toggleVideoPlayback();
           }
-        },
-        { passive: true }
-      );
-    }
+        };
 
-    this.renderVideoInfo(drawer);
-    this.ui.videoController?.updateDrawerUI?.();
-  }
+        window.addEventListener("keydown", this.status.videoKeyHandler, true);
+      }
 
-  renderVideoInfo(drawer) {
-    const info = this.ui.state.videoInfo;
+      const host = drawer.querySelector(".yt-player-host");
+      if (host && !host.videoSwipeBound) {
+        host.videoSwipeBound = true;
 
-    let bar = drawer.querySelector(".video-info-bar");
-    if (!info || !this.ui.state.isVideoOpen) {
-      if (bar) bar.remove();
-      return;
-    }
+        let startX = 0;
+        let startY = 0;
+        let startTime = 0;
 
-    if (!bar) {
-      bar = document.createElement("div");
-      bar.className = "video-info-bar";
-      const wrapper = drawer.querySelector("#album-wrapper");
-      if (!wrapper || !wrapper.parentNode) return;
-      wrapper.parentNode.insertBefore(bar, wrapper.nextSibling);
-    }
+        host.addEventListener(
+          "touchstart",
+          (event) => {
+            const touch = event.changedTouches[0];
+            startX = touch.screenX;
+            startY = touch.screenY;
+            startTime = performance.now();
+          },
+          { passive: true }
+        );
 
-    const videoUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(info.videoId)}`;
+        host.addEventListener(
+          "touchend",
+          (event) => {
+            const touch = event.changedTouches[0];
+            const dx = touch.screenX - startX;
+            const dy = touch.screenY - startY;
+            const elapsed = performance.now() - startTime;
 
-    bar.innerHTML = `
-      <div class="video-info-text">
-        <span class="video-info-label">Now Playing Video</span>
-        <span class="video-info-title">${Utils.esc(info.title || "")}</span>
-        <span class="video-info-channel">${Utils.esc(info.channel || "")}</span>
-      </div>
-      <div class="video-info-actions">
-        <button type="button" class="video-info-btn" data-video-back title="Back to audio">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="15 18 9 12 15 6"/>
-          </svg>
-          <span>Audio</span>
-        </button>
-        <a class="video-info-btn" href="${videoUrl}" target="_blank"
-           rel="noopener noreferrer" title="Open on YouTube">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-            <polyline points="15 3 21 3 21 9"/>
-            <line x1="10" y1="14" x2="21" y2="3"/>
-          </svg>
-          <span>YouTube</span>
-        </a>
-      </div>
-    `;
+            if (dy > 90 && Math.abs(dy) > Math.abs(dx) && dy / Math.max(elapsed, 1) > 0.35) {
+              event.stopPropagation();
+              event.preventDefault();
+              this.ui.videoController?.close();
+            }
+          },
+          { passive: true }
+        );
+      }
 
-    bar.querySelector("[data-video-back]")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.ui.videoController?.close();
-    });
-  }
+      this.video.info(drawer);
+      this.ui.videoController?.updateDrawerUI?.();
+    },
 
-  // //////////////////////////////////////////////////////////////////////
-  // Queue
-  // //////////////////////////////////////////////////////////////////////
-  renderQueueList() {
-    const list = document.getElementById(ElementIds.QUEUE_LIST);
-    if (!list) return;
+    info: (drawer) => {
+      const info = this.ui.state.videoInfo;
 
-    const state = this.ui.state;
-    list.innerHTML = "";
+      let bar = drawer.querySelector(".video-info-bar");
+      if (!info || !this.ui.state.isVideoOpen) {
+        if (bar) bar.remove();
+        return;
+      }
 
-    if (!state.queue.length) {
-      list.innerHTML = '<div class="empty">Queue is empty</div>';
-      return;
-    }
+      if (!bar) {
+        bar = document.createElement("div");
+        bar.className = "video-info-bar";
 
-    state.queue.forEach((song, idx) => {
-      const item = document.createElement("div");
-      item.className = `queue-item ${idx === state.queueIndex ? "active" : ""}`;
-      item.draggable = true;
-      item.dataset.queueIdx = idx;
+        const wrapper = drawer.querySelector("#album-wrapper");
+        if (!wrapper || !wrapper.parentNode) return;
 
-      item.onclick = (e) => {
-        if (e.target.closest(".queue-item-remove") || e.target.closest(".queue-drag-handle")) return;
-        this.ui.audioPlayer.playSong(song, state.queue, true, "queue");
-        this.closeQueue();
-      };
+        wrapper.parentNode.insertBefore(bar, wrapper.nextSibling);
+      }
 
-      const indicator =
-        idx === state.queueIndex
-          ? `<div class="now-playing-indicator"><div class="bar-anim"></div><div class="bar-anim"></div><div class="bar-anim"></div></div>`
-          : `<span class="num">${idx + 1}</span>`;
+      const url = `https://www.youtube.com/watch?v=${encodeURIComponent(info.videoId)}`;
 
-      const cover = song.coverUrl || Config.DEFAULT_COVER;
-
-      item.innerHTML = `
-        <span class="queue-drag-handle" title="Drag to reorder">${Icons.general.dragHandle(14)}</span>
-        <img src="${cover}" class="queue-item-thumb">
-        <div class="queue-item-info"><div class="queue-item-title">${song.title}</div><div class="queue-item-artist">${song.artist}</div></div>
-        ${indicator}
-        <button class="queue-item-remove" title="Remove from queue">${Icons.general.close(12)}</button>
+      bar.innerHTML = `
+        <div class="video-info-text">
+          <span class="video-info-label">Now Playing Video</span>
+          <span class="video-info-title">${Utils.esc(info.title || "")}</span>
+          <span class="video-info-channel">${Utils.esc(info.channel || "")}</span>
+        </div>
+        <div class="video-info-actions">
+          <button type="button" class="video-info-btn" data-video-back title="Back to audio">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6"/>
+            </svg>
+            <span>Audio</span>
+          </button>
+          <a class="video-info-btn" href="${url}" target="_blank"
+             rel="noopener noreferrer" title="Open on YouTube">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+              <polyline points="15 3 21 3 21 9"/>
+              <line x1="10" y1="14" x2="21" y2="3"/>
+            </svg>
+            <span>YouTube</span>
+          </a>
+        </div>
       `;
 
-      item.querySelector(".queue-item-remove").addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.removeQueueItem(idx);
+      bar.querySelector("[data-video-back]")?.addEventListener("click", (event) => {
+        event.stopPropagation();
+        this.ui.videoController?.close();
       });
+    },
+  };
 
-      item.addEventListener("dragstart", (e) => {
-        this.dragQueueIdx = idx;
-        item.classList.add("dragging");
-        e.dataTransfer.effectAllowed = "move";
-        try {
-          e.dataTransfer.setData("text/plain", String(idx));
-        } catch (err) {}
+  queue = {
+    render: () => {
+      const list = DOM.id(ElementIds.QUEUE_LIST);
+      if (!list) return;
+
+      const state = this.ui.state;
+      list.innerHTML = "";
+
+      if (!state.queue.length) {
+        list.innerHTML = '<div class="empty">Queue is empty</div>';
+        return;
+      }
+
+      state.queue.forEach((song, index) => {
+        const item = document.createElement("div");
+        item.className = `queue-item ${index === state.queueIndex ? "active" : ""}`;
+        item.draggable = true;
+        item.dataset.queueIdx = index;
+
+        item.onclick = (event) => {
+          if (event.target.closest(".queue-item-remove")) return;
+          if (event.target.closest(".queue-drag-handle")) return;
+
+          this.ui.audioPlayer.playSong(song, state.queue, true, "queue");
+          this.queue.close();
+        };
+
+        const indicator = index === state.queueIndex
+          ? `<div class="now-playing-indicator"><div class="bar-anim"></div><div class="bar-anim"></div><div class="bar-anim"></div></div>`
+          : `<span class="num">${index + 1}</span>`;
+
+        const cover = song.coverUrl || Config.DEFAULT_COVER;
+
+        item.innerHTML = `
+          <span class="queue-drag-handle" title="Drag to reorder">${Icons.general.dragHandle(14)}</span>
+          <img src="${cover}" class="queue-item-thumb">
+          <div class="queue-item-info"><div class="queue-item-title">${song.title}</div><div class="queue-item-artist">${song.artist}</div></div>
+          ${indicator}
+          <button class="queue-item-remove" title="Remove from queue">${Icons.general.close(12)}</button>
+        `;
+
+        item.querySelector(".queue-item-remove").addEventListener("click", (event) => {
+          event.stopPropagation();
+          this.queue.remove(index);
+        });
+
+        item.addEventListener("dragstart", (event) => {
+          this.status.dragQueueIdx = index;
+          item.classList.add("dragging");
+          event.dataTransfer.effectAllowed = "move";
+
+          try {
+            event.dataTransfer.setData("text/plain", String(index));
+          } catch (error) {}
+        });
+
+        item.addEventListener("dragend", () => {
+          item.classList.remove("dragging");
+          this.status.dragQueueIdx = null;
+        });
+
+        item.addEventListener("dragover", (event) => {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+        });
+
+        item.addEventListener("drop", (event) => {
+          event.preventDefault();
+
+          let from = this.status.dragQueueIdx;
+
+          if (from == null) {
+            const parsed = parseInt(event.dataTransfer.getData("text/plain"), 10);
+            from = Number.isInteger(parsed) ? parsed : null;
+          }
+
+          if (from != null && from !== index) this.queue.move(from, index);
+        });
+
+        list.appendChild(item);
       });
+    },
 
-      item.addEventListener("dragend", () => {
-        item.classList.remove("dragging");
-        this.dragQueueIdx = null;
-      });
+    move: (from, to) => {
+      const state = this.ui.state;
+      const outside = from < 0
+        || from >= state.queue.length
+        || to < 0
+        || to >= state.queue.length;
 
-      item.addEventListener("dragover", (e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-      });
+      if (outside) return;
 
-      item.addEventListener("drop", (e) => {
-        e.preventDefault();
-        let from = this.dragQueueIdx;
-        if (from == null) {
-          const parsed = parseInt(e.dataTransfer.getData("text/plain"), 10);
-          from = Number.isInteger(parsed) ? parsed : null;
-        }
-        if (from != null && from !== idx) this.moveQueueItem(from, idx);
-      });
+      const [moved] = state.queue.splice(from, 1);
+      state.queue.splice(to, 0, moved);
 
-      list.appendChild(item);
-    });
-  }
+      if (state.queueIndex === from) state.queueIndex = to;
+      else if (from < state.queueIndex && to >= state.queueIndex) state.queueIndex--;
+      else if (from > state.queueIndex && to <= state.queueIndex) state.queueIndex++;
 
-  moveQueueItem(from, to) {
-    const state = this.ui.state;
-    if (from < 0 || from >= state.queue.length || to < 0 || to >= state.queue.length) return;
+      this.queue.render();
+    },
 
-    const [moved] = state.queue.splice(from, 1);
-    state.queue.splice(to, 0, moved);
+    remove: (index) => {
+      const state = this.ui.state;
+      if (index < 0 || index >= state.queue.length) return;
 
-    if (state.queueIndex === from) state.queueIndex = to;
-    else if (from < state.queueIndex && to >= state.queueIndex) state.queueIndex--;
-    else if (from > state.queueIndex && to <= state.queueIndex) state.queueIndex++;
+      const wasCurrent = index === state.queueIndex;
+      state.queue.splice(index, 1);
 
-    this.renderQueueList();
-  }
+      if (wasCurrent) state.queueIndex = index - 1;
+      else if (index < state.queueIndex) state.queueIndex--;
 
-  removeQueueItem(idx) {
-    const state = this.ui.state;
-    if (idx < 0 || idx >= state.queue.length) return;
+      this.queue.render();
+      state.showToast("Removed from queue");
+    },
 
-    const wasCurrent = idx === state.queueIndex;
-    state.queue.splice(idx, 1);
+    clear: () => {
+      const state = this.ui.state;
+      const current = state.queue[state.queueIndex] || state.currentSong;
 
-    if (wasCurrent) state.queueIndex = idx - 1;
-    else if (idx < state.queueIndex) state.queueIndex--;
+      state.queue = current ? [current] : [];
+      state.queueIndex = current ? 0 : -1;
 
-    this.renderQueueList();
-    state.showToast("Removed from queue");
-  }
+      this.queue.render();
+      state.showToast("Queue cleared");
+    },
 
-  clearQueue() {
-    const state = this.ui.state;
-    const current = state.queue[state.queueIndex] || state.currentSong;
-    state.queue = current ? [current] : [];
-    state.queueIndex = current ? 0 : -1;
-    this.renderQueueList();
-    state.showToast("Queue cleared");
-  }
+    save: () => {
+      const state = this.ui.state;
+      const remaining = state.queue.slice(Math.max(0, state.queueIndex + 1));
 
-  /** Save every upcoming queue item as a new playlist. */
-  saveQueueAsPlaylist() {
-    const state = this.ui.state;
-    const remaining = state.queue.slice(Math.max(0, state.queueIndex + 1));
+      if (!remaining.length) {
+        state.showToast("No upcoming songs to save");
+        return;
+      }
 
-    if (!remaining.length) {
-      state.showToast("No upcoming songs to save");
-      return;
-    }
-
-    state.modalOpen(`
-      <div data-modal="save-queue" class="saveQueue">
-        <div class="head"><h2 class="title">Save Queue as Playlist</h2>
-          <button onclick="window.closeModal()" class="close"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      state.modalOpen(`
+        <div data-modal="save-queue" class="saveQueue">
+          <div class="head"><h2 class="title">Save Queue as Playlist</h2>
+            <button onclick="window.closeModal()" class="close"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+          </div>
+          <p class="note">${remaining.length} upcoming song${remaining.length === 1 ? "" : "s"} will be saved.</p>
+          <input type="text" id="save-queue-playlist-name" placeholder="Playlist name" class="input">
+          <button id="save-queue-playlist-confirm" class="cta">Save Playlist</button>
         </div>
-        <p class="note">${remaining.length} upcoming song${remaining.length === 1 ? "" : "s"} will be saved.</p>
-        <input type="text" id="save-queue-playlist-name" placeholder="Playlist name" class="input">
-        <button id="save-queue-playlist-confirm" class="cta">Save Playlist</button>
-      </div>
-    `);
+      `);
 
-    document.getElementById(ElementIds.SAVE_QUEUE_CONFIRM)?.addEventListener("click", () => {
-      const name = document.getElementById(ElementIds.SAVE_QUEUE_NAME)?.value.trim();
-      if (!name) return;
+      DOM.id(ElementIds.SAVE_QUEUE_CONFIRM)?.addEventListener("click", () => {
+        const name = DOM.id(ElementIds.SAVE_QUEUE_NAME)?.value.trim();
+        if (!name) return;
 
-      state.playlists.push({
-        id: Utils.newId("pl"),
-        name,
-        description: "Up Next Queue songlist saved as a playlist to listen later.",
-        tags: [],
-        songs: remaining.map((s) => Utils.id(s.id)),
+        state.playlists.push({
+          id: Utils.newId("pl"),
+          name,
+          description: "Up Next Queue songlist saved as a playlist to listen later.",
+          tags: [],
+          songs: remaining.map((song) => Utils.id(song.id)),
+        });
+
+        state.persist();
+        state.modalClose();
+        state.showToast(`Playlist <b>${name}</b> created`);
       });
+    },
 
-      state.persist();
-      state.modalClose();
-      state.showToast(`Playlist <b>${name}</b> created`);
-    });
-  }
+    toggle: () => {
+      this.ui.state.isQueueOpen = !this.ui.state.isQueueOpen;
+      DOM.id(ElementIds.QUEUE_MODAL)?.classList.toggle("open", this.ui.state.isQueueOpen);
 
-  toggleQueue() {
-    this.ui.state.isQueueOpen = !this.ui.state.isQueueOpen;
-    document.getElementById(ElementIds.QUEUE_MODAL)?.classList.toggle("open", this.ui.state.isQueueOpen);
-    if (this.ui.state.isQueueOpen) this.renderQueueList();
-  }
+      if (this.ui.state.isQueueOpen) this.queue.render();
+    },
 
-  openQueue() {
-    if (this.ui.state.isQueueOpen) return;
-    this.ui.state.isQueueOpen = true;
-    document.getElementById(ElementIds.QUEUE_MODAL)?.classList.add("open");
-    this.renderQueueList();
-  }
+    open: () => {
+      if (this.ui.state.isQueueOpen) return;
 
-  closeQueue() {
-    this.ui.state.isQueueOpen = false;
-    document.getElementById(ElementIds.QUEUE_MODAL)?.classList.remove("open");
-  }
+      this.ui.state.isQueueOpen = true;
+      DOM.id(ElementIds.QUEUE_MODAL)?.classList.add("open");
+      this.queue.render();
+    },
 
-  toggleLyrics() {
-    this.ui.state.isLyricsOpen = !this.ui.state.isLyricsOpen;
-    document
-      .getElementById(ElementIds.LYRICS_OVERLAY)
-      ?.classList.toggle("visible", this.ui.state.isLyricsOpen);
-  }
+    close: () => {
+      this.ui.state.isQueueOpen = false;
+      DOM.id(ElementIds.QUEUE_MODAL)?.classList.remove("open");
+    },
+  };
 
-  toggleShare() {
-    const song = this.ui.state.currentSong;
-    if (!song) return;
+  lyrics = {
+    toggle: () => {
+      this.ui.state.isLyricsOpen = !this.ui.state.isLyricsOpen;
+      DOM.id(ElementIds.LYRICS_OVERLAY)?.classList.toggle(
+        "visible",
+        this.ui.state.isLyricsOpen
+      );
+    },
+  };
 
-    const url = `${window.location.origin}/artist/${song.artistId}/album/${song.albumId}?song=${song.id}`;
-    if (navigator.share) {
-      navigator
-        .share({ title: song.title, text: `Listen to ${song.title} by ${song.artist}`, url })
-        .catch(() => {});
-    } else {
+  share = {
+    song: () => {
+      const song = this.ui.state.currentSong;
+      if (!song) return;
+
+      const url = `${window.location.origin}/artist/${song.artistId}/album/${song.albumId}?song=${song.id}`;
+
+      if (navigator.share) {
+        navigator
+          .share({ title: song.title, text: `Listen to ${song.title} by ${song.artist}`, url })
+          .catch(() => {});
+        return;
+      }
+
       navigator.clipboard
         ?.writeText(url)
         .then(() => this.ui.state.showToast("Link copied to clipboard"));
-    }
-  }
+    },
+  };
 
-  // //////////////////////////////////////////////////////////////////////
-  // Playback speed, sleep timer and sharing
-  // //////////////////////////////////////////////////////////////////////
-  cycleSpeed() {
-    const speeds = [0.5, 1, 1.5, 2];
-    const idx = (speeds.indexOf(this.ui.state.playbackRate) + 1) % speeds.length;
-    this.ui.state.playbackRate = speeds[idx];
-    this.ui.audioPlayer.audio.playbackRate = this.ui.state.playbackRate;
+  speed = {
+    cycle: () => {
+      const speeds = [0.5, 1, 1.5, 2];
+      const index = (speeds.indexOf(this.ui.state.playbackRate) + 1) % speeds.length;
 
-    const btn = document.getElementById(ElementIds.SPEED_BUTTON);
-    if (btn) {
-      btn.textContent = this.ui.state.playbackRate + "x";
-      btn.classList.toggle("active", this.ui.state.playbackRate !== 1);
-    }
-  }
+      this.ui.state.playbackRate = speeds[index];
+      this.ui.audioPlayer.audio.playbackRate = this.ui.state.playbackRate;
 
-  toggleSleepTimer() {
-    this.openSleepMenu();
-  }
+      const button = DOM.id(ElementIds.SPEED_BUTTON);
+      if (!button) return;
 
-  openSleepMenu() {
-    const state = this.ui.state;
-    const minutes = [5, 15, 30, 45, 60];
-    const activeMin = state.sleepTimerEndsAt
-      ? Math.round((state.sleepTimerEndsAt - Date.now()) / 60000)
-      : null;
+      button.textContent = `${this.ui.state.playbackRate}x`;
+      button.classList.toggle("active", this.ui.state.playbackRate !== 1);
+    },
+  };
 
-    state.modalOpen(`
-      <div data-modal="sleep" class="sleep-menu">
-        <div class="head"><h2 class="title">Sleep Timer</h2>
-          <button onclick="window.closeModal()" class="close"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+  sleep = {
+    menu: () => {
+      const state = this.ui.state;
+      const minutes = [5, 15, 30, 45, 60];
+      const active = state.sleepTimerEndsAt
+        ? Math.round((state.sleepTimerEndsAt - Date.now()) / 60000)
+        : null;
+
+      state.modalOpen(`
+        <div data-modal="sleep" class="sleep-menu">
+          <div class="head"><h2 class="title">Sleep Timer</h2>
+            <button onclick="window.closeModal()" class="close"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+          </div>
+          <div data-list="options" class="sleep-options">
+            ${minutes
+              .map((value) =>
+                `<button class="sleep-option ${active === value ? "active" : ""}" data-sleep-min="${value}"><span class="sleep-option-label">${value} minutes</span></button>`
+              )
+              .join("")}
+            <button class="sleep-option ${state.sleepTimerTrackEnd ? "active" : ""}" data-sleep-track="1"><span class="sleep-option-label">End of current track</span></button>
+            <button class="sleep-option sleep-option-off" data-sleep-off="1"><span class="sleep-option-label">Off</span></button>
+          </div>
         </div>
-        <div data-list="options" class="sleep-options">
-          ${minutes
-            .map(
-              (m) =>
-                `<button class="sleep-option ${activeMin === m ? "active" : ""}" data-sleep-min="${m}"><span class="sleep-option-label">${m} minutes</span></button>`
-            )
-            .join("")}
-          <button class="sleep-option ${state.sleepTimerTrackEnd ? "active" : ""}" data-sleep-track="1"><span class="sleep-option-label">End of current track</span></button>
-          <button class="sleep-option sleep-option-off" data-sleep-off="1"><span class="sleep-option-label">Off</span></button>
-        </div>
-      </div>
-    `);
+      `);
 
-    document
-      .querySelectorAll("#modal [data-sleep-min]")
-      .forEach((btn) =>
-        btn.addEventListener("click", () => this.setSleepTimer(parseInt(btn.dataset.sleepMin, 10)))
-      );
+      DOM.all("#modal [data-sleep-min]").forEach((button) => {
+        button.addEventListener("click", () =>
+          this.sleep.set(parseInt(button.dataset.sleepMin, 10))
+        );
+      });
 
-    document
-      .querySelector("#modal [data-sleep-track]")
-      ?.addEventListener("click", () => this.setSleepTrackEnd());
+      DOM.get("#modal [data-sleep-track]")?.addEventListener("click", () => this.sleep.trackEnd());
 
-    document.querySelector("#modal [data-sleep-off]")?.addEventListener("click", () => {
-      this.clearSleepTimer();
+      DOM.get("#modal [data-sleep-off]")?.addEventListener("click", () => {
+        this.sleep.clear();
+        state.modalClose();
+      });
+    },
+
+    set: (minutes) => {
+      const state = this.ui.state;
+      this.sleep.clear({ silent: true });
+
+      state.sleepTimerEndsAt = Date.now() + minutes * 60 * 1000;
+      state.sleepTimerId = setTimeout(() => this.sleep.fire(), minutes * 60 * 1000);
+
+      DOM.id(ElementIds.SLEEP_BUTTON)?.classList.add("active");
+      this.sleep.startBadge();
       state.modalClose();
-    });
-  }
+      state.showToast(`Sleep timer: ${minutes} min`);
+    },
 
-  setSleepTimer(minutes) {
-    const state = this.ui.state;
-    this.clearSleepTimer({ silent: true });
+    trackEnd: () => {
+      const state = this.ui.state;
+      this.sleep.clear({ silent: true });
 
-    state.sleepTimerEndsAt = Date.now() + minutes * 60 * 1000;
-    state.sleepTimerId = setTimeout(() => this.fireSleepTimer(), minutes * 60 * 1000);
+      state.sleepTimerTrackEnd = true;
+      DOM.id(ElementIds.SLEEP_BUTTON)?.classList.add("active");
+      this.sleep.badge();
+      state.modalClose();
+      state.showToast("Sleep timer: stops after the current track");
+    },
 
-    document.getElementById(ElementIds.SLEEP_BUTTON)?.classList.add("active");
-    this.startSleepBadge();
-    state.modalClose();
-    state.showToast(`Sleep timer: ${minutes} min`);
-  }
+    clear: ({ silent = false } = {}) => {
+      const state = this.ui.state;
 
-  setSleepTrackEnd() {
-    const state = this.ui.state;
-    this.clearSleepTimer({ silent: true });
+      if (state.sleepTimerId) clearTimeout(state.sleepTimerId);
+      state.sleepTimerId = null;
+      state.sleepTimerEndsAt = null;
+      state.sleepTimerTrackEnd = false;
 
-    state.sleepTimerTrackEnd = true;
-    document.getElementById(ElementIds.SLEEP_BUTTON)?.classList.add("active");
-    this.updateSleepBadge();
-    state.modalClose();
-    state.showToast("Sleep timer: stops after the current track");
-  }
-
-  clearSleepTimer({ silent = false } = {}) {
-    const state = this.ui.state;
-
-    if (state.sleepTimerId) clearTimeout(state.sleepTimerId);
-    state.sleepTimerId = null;
-    state.sleepTimerEndsAt = null;
-    state.sleepTimerTrackEnd = false;
-
-    if (this.sleepBadgeTimer) {
-      clearInterval(this.sleepBadgeTimer);
-      this.sleepBadgeTimer = null;
-    }
-
-    document.getElementById(ElementIds.SLEEP_BUTTON)?.classList.remove("active");
-    this.updateSleepBadge();
-
-    if (!silent) state.showToast("Sleep timer off");
-  }
-
-  fireSleepTimer() {
-    const state = this.ui.state;
-    state.sleepTimerId = null;
-    state.sleepTimerEndsAt = null;
-
-    if (state.isPlaying) this.ui.audioPlayer.togglePlay();
-
-    this.clearSleepTimer({ silent: true });
-    state.showToast("Sleep timer ended");
-  }
-
-  startSleepBadge() {
-    if (this.sleepBadgeTimer) clearInterval(this.sleepBadgeTimer);
-    this.updateSleepBadge();
-    this.sleepBadgeTimer = setInterval(() => this.updateSleepBadge(), 1000);
-  }
-
-  updateSleepBadge() {
-    const btn = document.getElementById(ElementIds.SLEEP_BUTTON);
-    if (!btn) return;
-
-    const state = this.ui.state;
-    let badge = btn.querySelector(".sleep-badge");
-    const remaining = state.sleepTimerEndsAt
-      ? Math.max(0, state.sleepTimerEndsAt - Date.now())
-      : null;
-
-    if (remaining == null && !state.sleepTimerTrackEnd) {
-      badge?.remove();
-      return;
-    }
-
-    if (!badge) {
-      badge = document.createElement("span");
-      badge.className = "sleep-badge";
-      btn.appendChild(badge);
-    }
-
-    badge.textContent = state.sleepTimerTrackEnd
-      ? "track"
-      : Utils.fmtTime(Math.ceil(remaining / 1000));
-  }
-
-  // //////////////////////////////////////////////////////////////////////
-  // Visualizer
-  // //////////////////////////////////////////////////////////////////////
-  setupVisualizer() {
-    const canvas = document.getElementById(ElementIds.VISUALIZER);
-    if (!canvas) return;
-
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const dpr = window.devicePixelRatio || 1;
-    let width;
-    let height;
-
-    const resize = () => {
-      width = canvas.offsetWidth;
-      height = canvas.offsetHeight;
-      canvas.width = width * dpr;
-      canvas.height = height * dpr;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-
-    resize();
-    window.addEventListener("resize", resize);
-
-    let analyser;
-    let dataArray;
-    let audioConnected = false;
-
-    try {
-      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const source = audioCtx.createMediaElementSource(this.ui.audioPlayer.audio);
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 64;
-      source.connect(analyser);
-      analyser.connect(audioCtx.destination);
-      dataArray = new Uint8Array(analyser.frequencyBinCount);
-      audioConnected = true;
-    } catch {}
-
-    const barCount = 30;
-    const barTargets = new Float32Array(barCount);
-    const barCurrent = new Float32Array(barCount);
-
-    let accentRGB = { r: 255, g: 107, b: 107 };
-    window.addEventListener(Events.THEME_CHANGED, (e) => {
-      if (e.detail?.accent) accentRGB = IdUtils.hslToRgb(e.detail.accent);
-    });
-
-    let animFrame;
-
-    const draw = () => {
-      ctx.clearRect(0, 0, width, height);
-
-      if (this.ui.state.isPlaying) {
-        if (audioConnected && analyser && dataArray) {
-          analyser.getByteFrequencyData(dataArray);
-          const step = dataArray.length / barCount;
-          for (let i = 0; i < barCount; i++) {
-            let sum = 0;
-            const start = Math.floor(i * step);
-            const end = Math.floor((i + 1) * step);
-            for (let j = start; j < end; j++) sum += dataArray[j];
-            barTargets[i] = sum / Math.max(1, end - start) / 255;
-          }
-        } else {
-          const t = performance.now() / 1000;
-          for (let i = 0; i < barCount; i++) {
-            barTargets[i] =
-              Math.sin(t * 2 + i * 0.4) * 0.3 +
-              Math.sin(t * 3.5 + i * 0.7) * 0.2 +
-              Math.sin(t * 1.2 + i * 0.2) * 0.15 +
-              0.35;
-          }
-        }
-
-        const lerpFactor = 0.12;
-        for (let i = 0; i < barCount; i++) {
-          barCurrent[i] += (barTargets[i] - barCurrent[i]) * lerpFactor;
-        }
-
-        const halfBars = Math.floor(barCount / 2);
-        const barWidth = width / barCount;
-        const centerX = width / 2;
-
-        for (let i = 0; i < halfBars; i++) {
-          const h = barCurrent[i] * height * 0.85;
-          if (h < 1) continue;
-
-          const xLeft = centerX - (i + 1) * barWidth;
-          const xRight = centerX + i * barWidth;
-          const y = height - h;
-
-          const gradient = ctx.createLinearGradient(0, y, 0, height);
-          gradient.addColorStop(0, `rgba(${accentRGB.r},${accentRGB.g},${accentRGB.b}, 0)`);
-          gradient.addColorStop(0.5, `rgba(${accentRGB.r},${accentRGB.g},${accentRGB.b}, 0.25)`);
-          gradient.addColorStop(1, `rgba(${accentRGB.r},${accentRGB.g},${accentRGB.b}, 0.55)`);
-          ctx.fillStyle = gradient;
-
-          const w = barWidth - 2;
-          ctx.beginPath();
-
-          if (typeof ctx.roundRect === "function") {
-            ctx.roundRect(xLeft, y, w, h, [3, 3, 0, 0]);
-            ctx.roundRect(xRight, y, w, h, [3, 3, 0, 0]);
-          } else {
-            ctx.moveTo(xLeft + 3, y);
-            ctx.lineTo(xLeft + w - 3, y);
-            ctx.quadraticCurveTo(xLeft + w, y, xLeft + w, y + 3);
-            ctx.lineTo(xLeft + w, y + h);
-            ctx.lineTo(xLeft, y + h);
-            ctx.lineTo(xLeft, y + 3);
-            ctx.quadraticCurveTo(xLeft, y, xLeft + 3, y);
-
-            ctx.moveTo(xRight + 3, y);
-            ctx.lineTo(xRight + w - 3, y);
-            ctx.quadraticCurveTo(xRight + w, y, xRight + w, y + 3);
-            ctx.lineTo(xRight + w, y + h);
-            ctx.lineTo(xRight, y + h);
-            ctx.lineTo(xRight, y + 3);
-            ctx.quadraticCurveTo(xRight, y, xRight + 3, y);
-          }
-
-          ctx.fill();
-        }
+      if (this.status.sleepBadgeTimer) {
+        clearInterval(this.status.sleepBadgeTimer);
+        this.status.sleepBadgeTimer = null;
       }
 
-      animFrame = requestAnimationFrame(draw);
-    };
+      DOM.id(ElementIds.SLEEP_BUTTON)?.classList.remove("active");
+      this.sleep.badge();
 
-    draw();
+      if (!silent) state.showToast("Sleep timer off");
+    },
 
-    const observer = new MutationObserver(() => {
-      if (!document.getElementById(ElementIds.PLAYER_DRAWER)) {
+    fire: () => {
+      const state = this.ui.state;
+      state.sleepTimerId = null;
+      state.sleepTimerEndsAt = null;
+
+      if (state.isPlaying) this.ui.audioPlayer.togglePlay();
+
+      this.sleep.clear({ silent: true });
+      state.showToast("Sleep timer ended");
+    },
+
+    startBadge: () => {
+      if (this.status.sleepBadgeTimer) clearInterval(this.status.sleepBadgeTimer);
+
+      this.sleep.badge();
+      this.status.sleepBadgeTimer = setInterval(() => this.sleep.badge(), 1000);
+    },
+
+    badge: () => {
+      const button = DOM.id(ElementIds.SLEEP_BUTTON);
+      if (!button) return;
+
+      const state = this.ui.state;
+      let badge = button.querySelector(".sleep-badge");
+      const remaining = state.sleepTimerEndsAt
+        ? Math.max(0, state.sleepTimerEndsAt - Date.now())
+        : null;
+
+      if (remaining == null && !state.sleepTimerTrackEnd) {
+        badge?.remove();
+        return;
+      }
+
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "sleep-badge";
+        button.appendChild(badge);
+      }
+
+      badge.textContent = state.sleepTimerTrackEnd
+        ? "track"
+        : Utils.fmtTime(Math.ceil(remaining / 1000));
+    },
+  };
+
+  visualizer = {
+    setup: () => {
+      const canvas = DOM.id(ElementIds.VISUALIZER);
+      if (!canvas) return;
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      let width;
+      let height;
+
+      const resize = () => {
+        width = canvas.offsetWidth;
+        height = canvas.offsetHeight;
+        canvas.width = width * dpr;
+        canvas.height = height * dpr;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      };
+
+      resize();
+      window.addEventListener("resize", resize);
+
+      let analyser;
+      let dataArray;
+      let audioConnected = false;
+
+      try {
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioCtx.createMediaElementSource(this.ui.audioPlayer.audio);
+
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 64;
+
+        source.connect(analyser);
+        analyser.connect(audioCtx.destination);
+
+        dataArray = new Uint8Array(analyser.frequencyBinCount);
+        audioConnected = true;
+      } catch {}
+
+      const barCount = 30;
+      const barTargets = new Float32Array(barCount);
+      const barCurrent = new Float32Array(barCount);
+
+      let accentRGB = { r: 255, g: 107, b: 107 };
+      window.addEventListener(Events.THEME_CHANGED, (event) => {
+        if (event.detail?.accent) accentRGB = IdUtils.hslToRgb(event.detail.accent);
+      });
+
+      let animFrame;
+
+      const draw = () => {
+        ctx.clearRect(0, 0, width, height);
+
+        if (this.ui.state.isPlaying) {
+          if (audioConnected && analyser && dataArray) {
+            analyser.getByteFrequencyData(dataArray);
+            const step = dataArray.length / barCount;
+
+            for (let i = 0; i < barCount; i++) {
+              let sum = 0;
+              const start = Math.floor(i * step);
+              const end = Math.floor((i + 1) * step);
+
+              for (let j = start; j < end; j++) sum += dataArray[j];
+              barTargets[i] = sum / Math.max(1, end - start) / 255;
+            }
+          } else {
+            const time = performance.now() / 1000;
+
+            for (let i = 0; i < barCount; i++) {
+              barTargets[i] = Math.sin(time * 2 + i * 0.4) * 0.3
+                + Math.sin(time * 3.5 + i * 0.7) * 0.2
+                + Math.sin(time * 1.2 + i * 0.2) * 0.15
+                + 0.35;
+            }
+          }
+
+          const smoothing = 0.12;
+          for (let i = 0; i < barCount; i++) {
+            barCurrent[i] += (barTargets[i] - barCurrent[i]) * smoothing;
+          }
+
+          const halfBars = Math.floor(barCount / 2);
+          const barWidth = width / barCount;
+          const centerX = width / 2;
+
+          for (let i = 0; i < halfBars; i++) {
+            const height2 = barCurrent[i] * height * 0.85;
+            if (height2 < 1) continue;
+
+            const xLeft = centerX - (i + 1) * barWidth;
+            const xRight = centerX + i * barWidth;
+            const y = height - height2;
+
+            const gradient = ctx.createLinearGradient(0, y, 0, height);
+            gradient.addColorStop(0, `rgba(${accentRGB.r},${accentRGB.g},${accentRGB.b}, 0)`);
+            gradient.addColorStop(0.5, `rgba(${accentRGB.r},${accentRGB.g},${accentRGB.b}, 0.25)`);
+            gradient.addColorStop(1, `rgba(${accentRGB.r},${accentRGB.g},${accentRGB.b}, 0.55)`);
+            ctx.fillStyle = gradient;
+
+            const w = barWidth - 2;
+            ctx.beginPath();
+
+            if (typeof ctx.roundRect === "function") {
+              ctx.roundRect(xLeft, y, w, height2, [3, 3, 0, 0]);
+              ctx.roundRect(xRight, y, w, height2, [3, 3, 0, 0]);
+            } else {
+              ctx.moveTo(xLeft + 3, y);
+              ctx.lineTo(xLeft + w - 3, y);
+              ctx.quadraticCurveTo(xLeft + w, y, xLeft + w, y + 3);
+              ctx.lineTo(xLeft + w, y + height2);
+              ctx.lineTo(xLeft, y + height2);
+              ctx.lineTo(xLeft, y + 3);
+              ctx.quadraticCurveTo(xLeft, y, xLeft + 3, y);
+
+              ctx.moveTo(xRight + 3, y);
+              ctx.lineTo(xRight + w - 3, y);
+              ctx.quadraticCurveTo(xRight + w, y, xRight + w, y + 3);
+              ctx.lineTo(xRight + w, y + height2);
+              ctx.lineTo(xRight, y + height2);
+              ctx.lineTo(xRight, y + 3);
+              ctx.quadraticCurveTo(xRight, y, xRight + 3, y);
+            }
+
+            ctx.fill();
+          }
+        }
+
+        animFrame = requestAnimationFrame(draw);
+      };
+
+      draw();
+
+      const observer = new MutationObserver(() => {
+        if (DOM.id(ElementIds.PLAYER_DRAWER)) return;
+
         cancelAnimationFrame(animFrame);
         observer.disconnect();
-      }
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-  }
+      });
+
+      observer.observe(document.body, { childList: true, subtree: true });
+    },
+  };
+
+  renderMiniPlayer() { return this.mini.render(); }
+  renderFullPlayer() { return this.render.full(); }
+  softUpdateDrawer(drawer) { return this.render.soft(drawer); }
+  updateProgressOnly() { return this.progress.update(); }
+  openDrawer() { return this.drawer.open(); }
+  closeDrawer() { return this.drawer.close(); }
+  openQueue() { return this.queue.open(); }
+  toggleQueue() { return this.queue.toggle(); }
 }

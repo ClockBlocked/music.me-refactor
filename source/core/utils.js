@@ -1,17 +1,4 @@
-/**
- * core/utils.js — Shared utilities
- * ---------------------------------------------------------------------------
- * Stateless helpers used across every layer of the application:
- *
- *   Utils    Formatting, escaping, ids, shuffling and async library helpers
- *   IdUtils  Normalisation and colour conversion helpers
- */
-
-// ////////////////////////////////////////////////////////////////////////
-// Utils
-// ////////////////////////////////////////////////////////////////////////
 class Utils {
-  /** Turn a display name into a URL/file-safe slug. */
   static slug(name) {
     return name
       ? name
@@ -21,12 +8,10 @@ class Utils {
       : "default";
   }
 
-  /** Constrain `value` to the inclusive range [`min`, `max`]. */
   static clamp(val, min, max) {
     return Math.min(max, Math.max(min, val));
   }
 
-  /** Return a shuffled copy of `arr` (Fisher–Yates, non-mutating). */
   static shuffle(arr) {
     const shuffled = [...arr];
     for (let i = shuffled.length - 1; i > 0; i--) {
@@ -36,7 +21,6 @@ class Utils {
     return shuffled;
   }
 
-  /** Format seconds as `m:ss`. */
   static fmtTime(seconds) {
     if (!seconds || !isFinite(seconds)) return "0:00";
     const minutes = Math.floor(seconds / 60);
@@ -44,12 +28,10 @@ class Utils {
     return `${minutes}:${secs.toString().padStart(2, "0")}`;
   }
 
-  /** Normalise any id-like value to a string. */
   static id(val) {
     return val == null ? "" : String(val);
   }
 
-  /** Generate a unique, prefixed id. */
   static newId(prefix = "id") {
     if (typeof crypto !== "undefined" && crypto.randomUUID) {
       return `${prefix}_${crypto.randomUUID()}`;
@@ -57,7 +39,6 @@ class Utils {
     return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   }
 
-  /** Escape a value for safe interpolation into HTML markup. */
   static esc(str = "") {
     return String(str)
       .replace(/&/g, "&amp;")
@@ -66,11 +47,6 @@ class Utils {
       .replace(/"/g, "&quot;");
   }
 
-  /**
-   * Smoothly swap an element's inner content:
-   * fade/slide the old content out, replace it, then animate the new content in.
-   * Falls back to an instant swap when reduced motion is requested.
-   */
   static flowSwap(el, html, { outMs = 160, inMs = 380 } = {}) {
     if (!el) return;
 
@@ -97,7 +73,6 @@ class Utils {
     }, outMs);
   }
 
-  /** Format a raw duration value from the library (number or string). */
   static fmtDuration(raw) {
     if (raw === null || raw === undefined || raw === "") return "";
 
@@ -114,7 +89,6 @@ class Utils {
     return Utils.fmtTime(raw);
   }
 
-  /** Load an album and return its resolved song records. */
   static async albumQueue(artistId, albumId) {
     if (!window.MusicStore || !window.MusicStore.loadAlbum) return [];
     const album = await window.MusicStore.loadAlbum(artistId, albumId).catch(() => null);
@@ -125,21 +99,15 @@ class Utils {
   }
 }
 
-// ////////////////////////////////////////////////////////////////////////
-// IdUtils
-// ////////////////////////////////////////////////////////////////////////
 class IdUtils {
-  /** Normalise an id to a string. */
   static norm(value) {
     return Utils.id(value);
   }
 
-  /** Pick `count` random entries from `arr`. */
   static sample(arr, count) {
     return Utils.shuffle(arr).slice(0, count);
   }
 
-  /** Convert an `h s l` string (or `{h,s,l}` object) into `{r,g,b}`. */
   static hslToRgb(hslString) {
     let h, s, l;
 

@@ -1,364 +1,381 @@
-/**
- * downloads.js — Downloads, ID3 tagging and video
- * ---------------------------------------------------------------------------
- * Everything behind “download this song” and “watch the video”:
- *
- *   1. ID3v2Writer          ID3v2.3 tag builder (text, comment, artwork)
- *   2. Download helpers     ID3 stripping, filenames, blob/URL downloads
- *   3. YouTubeService       Data API search + IFrame player lifecycle
- *   4. DownloadSheet        Metadata editor sheet and batch download flow
- *   5. DownloadManager      Audio fetch, tagging and file output
- *   6. VideoController      Replaces the album artwork with a YouTube player
- *   7. Bootstrap            Delegated actions and the public namespace
- *
- * Depends on: map.js (Config, ElementIds, Icons, StateClasses, DOM),
- * Utils, Prefs and the shared `window.uiManager` instance.
- */
-
 (function () {
   "use strict";
 
-  // //////////////////////////////////////////////////////////////////////
-  // ID3v2 tag writer
-  // //////////////////////////////////////////////////////////////////////
+  const Files = {
+    stripId3: (arrayBuffer) => {
+      const bytes = new Uint8Array(arrayBuffer);
+      const tagged =
+        bytes.length >= 10 &&
+        bytes[0] === 0x49 &&
+        bytes[1] === 0x44 &&
+        bytes[2] === 0x33;
 
-  /** Builds a minimal ID3v2.3 tag that media players can read. */
-  class ID3v2Writer {
-    constructor() {
-      this.frames = [];
-    }
+      if (!tagged) return arrayBuffer;
 
-    // ----------------------------------------------
-    // Byte-level primitives
-    // ----------------------------------------------
-    u32(value) {
-      return new Uint8Array([
-        (value >>> 24) & 255,
-        (value >>> 16) & 255,
-        (value >>> 8) & 255,
-        value & 255,
-      ]);
-    }
-
-    synch(value) {
-      return new Uint8Array([
-        (value >>> 21) & 127,
-        (value >>> 14) & 127,
-        (value >>> 7) & 127,
-        value & 127,
-      ]);
-    }
-
-    latin(value) {
-      const text = String(value == null ? "" : value);
-      const out = new Uint8Array(text.length);
-      for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 255;
-      return out;
-    }
-
-    utf16(value) {
-      const text = String(value == null ? "" : value);
-      const out = new Uint8Array(2 + text.length * 2);
-      out[0] = 0xff;
-      out[1] = 0xfe;
-      for (let i = 0; i < text.length; i++) {
-        const code = text.charCodeAt(i);
-        out[2 + i * 2] = code & 255;
-        out[3 + i * 2] = (code >>> 8) & 255;
-      }
-      return out;
-    }
-
-    cat(chunks) {
-      let total = 0;
-      for (const chunk of chunks) total += chunk.length;
-
-      const out = new Uint8Array(total);
-      let offset = 0;
-      for (const chunk of chunks) {
-        out.set(chunk, offset);
-        offset += chunk.length;
-      }
-      return out;
-    }
-
-    writeFrame(id, data) {
-      this.frames.push(
-        this.cat([
-          this.latin(id),
-          this.u32(data.length),
-          new Uint8Array([0, 0]),
-          data,
-        ])
-      );
-    }
-
-    // ----------------------------------------------
-    // High-level tag writers
-    // ----------------------------------------------
-    text(id, value) {
-      const v = value == null ? "" : String(value).trim();
-      if (!v) return this;
-      this.writeFrame(id, this.cat([new Uint8Array([0x01]), this.utf16(v)]));
-      return this;
-    }
-
-    comment(text, description = "", lang = "eng") {
-      const v = text == null ? "" : String(text);
-      if (!v.trim()) return this;
-
-      this.writeFrame(
-        "COMM",
-        this.cat([
-          new Uint8Array([0x01]),
-          this.latin(lang).slice(0, 3),
-          this.utf16(description),
-          new Uint8Array([0x00, 0x00]),
-          this.utf16(v),
-        ])
-      );
-      return this;
-    }
-
-    picture(bytes, mime = "image/jpeg", type = 0x03, description = "") {
-      if (!bytes || !bytes.length) return this;
-
-      const mimeBytes = this.cat([this.latin(mime), new Uint8Array([0])]);
-      const descBytes = this.cat([this.latin(description), new Uint8Array([0])]);
-
-      this.writeFrame(
-        "APIC",
-        this.cat([
-          new Uint8Array([0x00]),
-          mimeBytes,
-          new Uint8Array([type]),
-          descBytes,
-          bytes,
-        ])
-      );
-      return this;
-    }
-
-    build() {
-      const body = this.cat(this.frames);
-      const header = this.cat([
-        new Uint8Array([0x49, 0x44, 0x33]), // "ID3"
-        new Uint8Array([0x03, 0x00]), // v2.3.0
-        new Uint8Array([0x00]), // flags
-        this.synch(body.length),
-      ]);
-      return this.cat([header, body]);
-    }
-  }
-
-  // //////////////////////////////////////////////////////////////////////
-  // Download helpers
-  // //////////////////////////////////////////////////////////////////////
-
-  /** Remove an existing ID3v2 tag so the new one is the only tag. */
-  function stripExistingID3(arrayBuffer) {
-    const bytes = new Uint8Array(arrayBuffer);
-    if (bytes.length >= 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
       const size =
         ((bytes[6] & 0x7f) << 21) |
         ((bytes[7] & 0x7f) << 14) |
         ((bytes[8] & 0x7f) << 7) |
         (bytes[9] & 0x7f);
+
       return arrayBuffer.slice(10 + size);
+    },
+
+    sanitize: (value, fallback = "song") => {
+      const text = String(value == null ? "" : value)
+        .replace(/[\\/:*?"<>|]+/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      return text || fallback;
+    },
+
+    saveBlob: (blob, filename) => {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+
+      link.href = url;
+      link.download = filename;
+      link.rel = "noopener";
+      document.body.appendChild(link);
+      link.click();
+
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+        link.remove();
+      }, 400);
+    },
+
+    saveUrl: (url, filename) => {
+      const link = document.createElement("a");
+
+      link.href = url;
+      link.download = filename;
+      link.rel = "noopener";
+      link.target = "_blank";
+      document.body.appendChild(link);
+      link.click();
+
+      setTimeout(() => link.remove(), 400);
+    },
+
+    mime: (url) => {
+      const path = String(url || "").split("?")[0].toLowerCase();
+
+      if (path.endsWith(".png")) return "image/png";
+      if (path.endsWith(".webp")) return "image/webp";
+      if (path.endsWith(".gif")) return "image/gif";
+      if (path.endsWith(".avif")) return "image/avif";
+
+      return "image/jpeg";
+    },
+  };
+
+  class ID3v2Writer {
+    constructor() {
+      this.frames = [];
     }
-    return arrayBuffer;
-  }
 
-  /** Strip characters that are invalid in filenames. */
-  function sanitizeFilename(value, fallback = "song") {
-    const text = String(value == null ? "" : value)
-      .replace(/[\\/:*?"<>|]+/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
-    return text || fallback;
-  }
+    bytes = {
+      u32: (value) =>
+        new Uint8Array([
+          (value >>> 24) & 255,
+          (value >>> 16) & 255,
+          (value >>> 8) & 255,
+          value & 255,
+        ]),
 
-  /** Download a Blob and revoke its object URL afterwards. */
-  function triggerDownloadBlob(blob, filename) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.rel = "noopener";
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      URL.revokeObjectURL(url);
-      a.remove();
-    }, 400);
-  }
+      synch: (value) =>
+        new Uint8Array([
+          (value >>> 21) & 127,
+          (value >>> 14) & 127,
+          (value >>> 7) & 127,
+          value & 127,
+        ]),
 
-  /** Navigate to a direct download URL (used when CORS blocks tagging). */
-  function triggerDownloadUrl(url, filename) {
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.rel = "noopener";
-    a.target = "_blank";
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => a.remove(), 400);
-  }
+      latin: (value) => {
+        const text = String(value == null ? "" : value);
+        const out = new Uint8Array(text.length);
 
-  /** Infer an image MIME type from its URL. */
-  function guessMime(url) {
-    const path = String(url || "").split("?")[0].toLowerCase();
-    if (path.endsWith(".png")) return "image/png";
-    if (path.endsWith(".webp")) return "image/webp";
-    if (path.endsWith(".gif")) return "image/gif";
-    if (path.endsWith(".avif")) return "image/avif";
-    return "image/jpeg";
-  }
+        for (let index = 0; index < text.length; index++) {
+          out[index] = text.charCodeAt(index) & 255;
+        }
 
-  // //////////////////////////////////////////////////////////////////////
-  // YouTube service
-  // //////////////////////////////////////////////////////////////////////
+        return out;
+      },
+
+      utf16: (value) => {
+        const text = String(value == null ? "" : value);
+        const out = new Uint8Array(2 + text.length * 2);
+
+        out[0] = 0xff;
+        out[1] = 0xfe;
+
+        for (let index = 0; index < text.length; index++) {
+          const code = text.charCodeAt(index);
+          out[2 + index * 2] = code & 255;
+          out[3 + index * 2] = (code >>> 8) & 255;
+        }
+
+        return out;
+      },
+
+      cat: (chunks) => {
+        const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+        const out = new Uint8Array(total);
+
+        let offset = 0;
+        for (const chunk of chunks) {
+          out.set(chunk, offset);
+          offset += chunk.length;
+        }
+
+        return out;
+      },
+    };
+
+    frame = {
+      write: (id, data) => {
+        this.frames.push(
+          this.bytes.cat([
+            this.bytes.latin(id),
+            this.bytes.u32(data.length),
+            new Uint8Array([0, 0]),
+            data,
+          ])
+        );
+      },
+
+      text: (id, value) => {
+        const text = value == null ? "" : String(value).trim();
+        if (!text) return this;
+
+        this.frame.write(id, this.bytes.cat([new Uint8Array([0x01]), this.bytes.utf16(text)]));
+        return this;
+      },
+
+      comment: (text, description = "", lang = "eng") => {
+        const value = text == null ? "" : String(text);
+        if (!value.trim()) return this;
+
+        this.frame.write(
+          "COMM",
+          this.bytes.cat([
+            new Uint8Array([0x01]),
+            this.bytes.latin(lang).slice(0, 3),
+            this.bytes.utf16(description),
+            new Uint8Array([0x00, 0x00]),
+            this.bytes.utf16(value),
+          ])
+        );
+
+        return this;
+      },
+
+      picture: (bytes, mime = "image/jpeg", type = 0x03, description = "") => {
+        if (!bytes || !bytes.length) return this;
+
+        const mimeBytes = this.bytes.cat([this.bytes.latin(mime), new Uint8Array([0])]);
+        const descBytes = this.bytes.cat([this.bytes.latin(description), new Uint8Array([0])]);
+
+        this.frame.write(
+          "APIC",
+          this.bytes.cat([
+            new Uint8Array([0x00]),
+            mimeBytes,
+            new Uint8Array([type]),
+            descBytes,
+            bytes,
+          ])
+        );
+
+        return this;
+      },
+    };
+
+    build() {
+      const body = this.bytes.cat(this.frames);
+      const header = this.bytes.cat([
+        new Uint8Array([0x49, 0x44, 0x33]),
+        new Uint8Array([0x03, 0x00]),
+        new Uint8Array([0x00]),
+        this.bytes.synch(body.length),
+      ]);
+
+      return this.bytes.cat([header, body]);
+    }
+
+    text(id, value) {
+      return this.frame.text(id, value);
+    }
+
+    comment(text, description, lang) {
+      return this.frame.comment(text, description, lang);
+    }
+
+    picture(bytes, mime, type, description) {
+      return this.frame.picture(bytes, mime, type, description);
+    }
+  }
 
   const YOUTUBE_IFRAME_API = "https://www.youtube.com/iframe_api";
 
-  /** Search the YouTube Data API and drive the IFrame player. */
   class YouTubeService {
     constructor() {
       this.cache = new Map();
-      this.apiPromise = null;
       this.player = null;
     }
 
-    static get apiKey() {
-      return Prefs.get("youtubeApiKey", "") || window.MYBEATS_YT_API_KEY || "";
-    }
+    static keys = {
+      api: () => Prefs.get("youtubeApiKey", "") || window.MYBEATS_YT_API_KEY || "",
+    };
+
+    status = {
+      loading: null,
+    };
 
     get available() {
-      return !!YouTubeService.apiKey;
+      return !!YouTubeService.keys.api();
     }
 
-    // ----------------------------------------------
-    // Search
-    // ----------------------------------------------
-    /** Look up the best matching video for a query (cached). */
-    async search(query) {
-      const key = String(query || "").trim().toLowerCase();
-      if (!key) return null;
-      if (this.cache.has(key)) return this.cache.get(key);
+    video = {
+      search: async (query) => {
+        const key = String(query || "").trim().toLowerCase();
+        if (!key) return null;
+        if (this.cache.has(key)) return this.cache.get(key);
 
-      const apiKey = YouTubeService.apiKey;
-      if (!apiKey) {
-        throw new Error("YouTube API key not configured. Open Settings → YouTube.");
-      }
+        const apiKey = YouTubeService.keys.api();
 
-      const url =
-        "https://www.googleapis.com/youtube/v3/search" +
-        `?part=snippet&type=video&maxResults=1&videoEmbeddable=true&safeSearch=none&q=${encodeURIComponent(query)}&key=${encodeURIComponent(apiKey)}`;
+        if (!apiKey) {
+          throw new Error("YouTube API key not configured. Open Settings → YouTube.");
+        }
 
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`YouTube search failed (${res.status})`);
+        const url =
+          "https://www.googleapis.com/youtube/v3/search" +
+          `?part=snippet&type=video&maxResults=1&videoEmbeddable=true&safeSearch=none&q=${encodeURIComponent(query)}&key=${encodeURIComponent(apiKey)}`;
 
-      const data = await res.json();
-      const item = data.items && data.items[0];
-      if (!item || !item.id || !item.id.videoId) return null;
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`YouTube search failed (${response.status})`);
 
-      const thumbs = item.snippet.thumbnails || {};
-      const result = {
-        videoId: item.id.videoId,
-        title: item.snippet.title,
-        channel: item.snippet.channelTitle,
-        thumbnail: (thumbs.high || thumbs.medium || thumbs.default || {}).url || "",
-      };
+        const data = await response.json();
+        const item = data.items && data.items[0];
+        if (!item || !item.id || !item.id.videoId) return null;
 
-      this.cache.set(key, result);
-      return result;
-    }
-
-    /** Build the search phrase used to find a song's music video. */
-    findMusicVideo(song) {
-      if (!song) return null;
-      const parts = [song.title, song.artist, "official music video"].filter(Boolean);
-      return this.search(parts.join(" "));
-    }
-
-    // ----------------------------------------------
-    // IFrame API player
-    // ----------------------------------------------
-    /** Load the YouTube IFrame API once and resolve when it is ready. */
-    loadApi() {
-      if (window.YT && window.YT.Player) return Promise.resolve();
-      if (this.apiPromise) return this.apiPromise;
-
-      this.apiPromise = new Promise((resolve, reject) => {
-        const prior = window.onYouTubeIframeAPIReady;
-
-        window.onYouTubeIframeAPIReady = () => {
-          if (typeof prior === "function") {
-            try {
-              prior();
-            } catch {}
-          }
-          resolve();
+        const thumbs = item.snippet.thumbnails || {};
+        const result = {
+          videoId: item.id.videoId,
+          title: item.snippet.title,
+          channel: item.snippet.channelTitle,
+          thumbnail: (thumbs.high || thumbs.medium || thumbs.default || {}).url || "",
         };
 
-        const script = document.createElement("script");
-        script.src = YOUTUBE_IFRAME_API;
-        script.async = true;
-        script.onerror = () => reject(new Error("Failed to load YouTube IFrame API"));
-        document.head.appendChild(script);
-      });
+        this.cache.set(key, result);
+        return result;
+      },
 
-      return this.apiPromise;
-    }
+      find: (song) => {
+        if (!song) return null;
 
-    /** Replace the current player with one bound to `videoId`. */
-    async createPlayer(hostEl, videoId, opts = {}) {
-      await this.loadApi();
-      this.destroyPlayer();
+        const parts = [song.title, song.artist, "official music video"].filter(Boolean);
+        return this.video.search(parts.join(" "));
+      },
+    };
 
-      return new Promise((resolve) => {
-        const player = new window.YT.Player(hostEl, {
-          videoId,
-          width: "100%",
-          height: "100%",
-          playerVars: {
-            autoplay: opts.autoplay ? 1 : 0,
-            playsinline: 1,
-            rel: 0,
-            modestbranding: 1,
-            iv_load_policy: 3,
-            fs: 1,
-          },
-          events: {
-            onReady: (e) => {
+    api = {
+      load: () => {
+        if (window.YT && window.YT.Player) return Promise.resolve();
+        if (this.status.loading) return this.status.loading;
+
+        this.status.loading = new Promise((resolve, reject) => {
+          const prior = window.onYouTubeIframeAPIReady;
+
+          window.onYouTubeIframeAPIReady = () => {
+            if (typeof prior === "function") {
               try {
-                if (opts.autoplay) e.target.playVideo();
+                prior();
               } catch {}
-              resolve(e.target);
-            },
-            onError: () => resolve(null),
-          },
-        });
-        this.player = player;
-      });
-    }
+            }
 
-    /** Tear down the active IFrame player, if any. */
-    destroyPlayer() {
-      if (this.player) {
+            resolve();
+          };
+
+          const script = document.createElement("script");
+
+          script.src = YOUTUBE_IFRAME_API;
+          script.async = true;
+          script.onerror = () => reject(new Error("Failed to load YouTube IFrame API"));
+
+          document.head.appendChild(script);
+        });
+
+        return this.status.loading;
+      },
+
+      create: async (hostEl, videoId, options = {}) => {
+        await this.api.load();
+        this.api.destroy();
+
+        return new Promise((resolve) => {
+          const player = new window.YT.Player(hostEl, {
+            videoId,
+            width: "100%",
+            height: "100%",
+            playerVars: {
+              autoplay: options.autoplay ? 1 : 0,
+              playsinline: 1,
+              rel: 0,
+              modestbranding: 1,
+              iv_load_policy: 3,
+              fs: 1,
+            },
+            events: {
+              onReady: (event) => {
+                try {
+                  if (options.autoplay) event.target.playVideo();
+                } catch {}
+
+                resolve(event.target);
+              },
+              onError: () => resolve(null),
+            },
+          });
+
+          this.player = player;
+        });
+      },
+
+      destroy: () => {
+        if (!this.player) return;
+
         try {
           this.player.destroy();
         } catch {}
+
         this.player = null;
-      }
+      },
+    };
+
+    search(query) {
+      return this.video.search(query);
+    }
+
+    findMusicVideo(song) {
+      return this.video.find(song);
+    }
+
+    loadApi() {
+      return this.api.load();
+    }
+
+    createPlayer(hostEl, videoId, options) {
+      return this.api.create(hostEl, videoId, options);
+    }
+
+    destroyPlayer() {
+      return this.api.destroy();
     }
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Download sheet
-  // //////////////////////////////////////////////////////////////////////
-
-  /** Modal sheet for editing metadata before downloading a song or playlist. */
   class DownloadSheet {
     constructor(ui, options = {}) {
       this.ui = ui;
@@ -370,11 +387,8 @@
       this.busy = false;
     }
 
-    // ----------------------------------------------
-    // Metadata defaults
-    // ----------------------------------------------
-    initialMetadata(song) {
-      return {
+    data = {
+      initial: (song) => ({
         title: song?.title || "",
         artist: song?.artist || song?._artistName || "",
         album: song?.album || song?._albumName || "",
@@ -386,61 +400,21 @@
         composer: song?.composer || "",
         comment: "",
         coverUrl: song?.coverUrl || "",
-      };
-    }
+      }),
+    };
 
-    // ----------------------------------------------
-    // Lifecycle
-    // ----------------------------------------------
-    /** Build the sheet, mount it and focus the title field. */
-    open() {
-      this.metadata = this.initialMetadata(this.song);
-      this.el = document.createElement("div");
-      this.el.className = "dsheet-overlay";
-      this.el.setAttribute("data-download-sheet", "");
-      this.el.innerHTML = this.render();
-      document.body.appendChild(this.el);
-      document.documentElement.classList.add("dsheet-lock");
-
-      requestAnimationFrame(() => this.el.classList.add("is-open"));
-
-      this.bindEvents();
-      setTimeout(
-        () => this.el?.querySelector("[data-dsheet-field='title']")?.focus(),
-        260
-      );
-      return this;
-    }
-
-    /** Animate the sheet away; ignored while a download is running. */
-    close() {
-      if (!this.el || this.busy) return;
-
-      const el = this.el;
-      el.classList.remove("is-open");
-      document.documentElement.classList.remove("dsheet-lock");
-      document.removeEventListener("keydown", this.escHandler, true);
-      setTimeout(() => el.remove(), 320);
-      this.el = null;
-    }
-
-    // ----------------------------------------------
-    // Render helpers
-    // ----------------------------------------------
-    renderField(label, key, value, required = false, type = "text") {
-      return `
+    view = {
+      field: (label, key, value, required = false, type = "text") => `
         <label class="dsheet-field">
           <span class="dsheet-field-label">${label}${required ? " <em>*</em>" : ""}</span>
           <input class="dsheet-input" type="${type}" data-dsheet-field="${key}" value="${Utils.esc(value)}">
-        </label>`;
-    }
+        </label>`,
 
-    /** Render the sheet markup from the current metadata. */
-    render() {
-      const m = this.metadata;
-      const batchCount = this.playlist ? this.playlist.songs?.length || 0 : 0;
+      markup: () => {
+        const metadata = this.metadata;
+        const batchCount = this.playlist ? this.playlist.songs?.length || 0 : 0;
 
-      return `
+        return `
         <div class="dsheet-scrim" data-dsheet-close></div>
         <div class="dsheet-panel" role="dialog" aria-modal="true" aria-label="Download options">
           <div class="dsheet-handle" aria-hidden="true"><span></span></div>
@@ -458,30 +432,30 @@
           <div class="dsheet-body scroll-contain">
             <div class="dsheet-art">
               <div class="dsheet-art-frame">
-                <img class="dsheet-art-img" data-dsheet-art src="${Utils.esc(m.coverUrl)}" alt="Cover art" onerror="this.style.opacity='0'">
+                <img class="dsheet-art-img" data-dsheet-art src="${Utils.esc(metadata.coverUrl)}" alt="Cover art" onerror="this.style.opacity='0'">
               </div>
               <div class="dsheet-art-controls">
                 <label class="dsheet-art-pick">
                   <input type="file" accept="image/*" data-dsheet-cover-file hidden>
                   <span>Upload artwork</span>
                 </label>
-                <input class="dsheet-input" type="url" data-dsheet-field="coverUrl" value="${Utils.esc(m.coverUrl)}" placeholder="...or paste an image URL">
+                <input class="dsheet-input" type="url" data-dsheet-field="coverUrl" value="${Utils.esc(metadata.coverUrl)}" placeholder="...or paste an image URL">
               </div>
             </div>
             <div class="dsheet-grid">
-              ${this.renderField("Title", "title", m.title, true)}
-              ${this.renderField("Artist", "artist", m.artist, true)}
-              ${this.renderField("Album", "album", m.album)}
-              ${this.renderField("Album Artist", "albumArtist", m.albumArtist)}
-              ${this.renderField("Genre", "genre", m.genre)}
-              ${this.renderField("Year", "year", m.year, false, "number")}
-              ${this.renderField("Track #", "track", m.track)}
-              ${this.renderField("Disc #", "disc", m.disc)}
-              ${this.renderField("Composer", "composer", m.composer)}
+              ${this.view.field("Title", "title", metadata.title, true)}
+              ${this.view.field("Artist", "artist", metadata.artist, true)}
+              ${this.view.field("Album", "album", metadata.album)}
+              ${this.view.field("Album Artist", "albumArtist", metadata.albumArtist)}
+              ${this.view.field("Genre", "genre", metadata.genre)}
+              ${this.view.field("Year", "year", metadata.year, false, "number")}
+              ${this.view.field("Track #", "track", metadata.track)}
+              ${this.view.field("Disc #", "disc", metadata.disc)}
+              ${this.view.field("Composer", "composer", metadata.composer)}
             </div>
             <label class="dsheet-field dsheet-field-wide">
               <span class="dsheet-field-label">Comment</span>
-              <textarea class="dsheet-input dsheet-textarea" rows="2" data-dsheet-field="comment">${Utils.esc(m.comment)}</textarea>
+              <textarea class="dsheet-input dsheet-textarea" rows="2" data-dsheet-field="comment">${Utils.esc(metadata.comment)}</textarea>
             </label>
           </div>
           <footer class="dsheet-footer">
@@ -497,257 +471,352 @@
             </div>
           </footer>
         </div>`;
-    }
+      },
+    };
 
-    // ----------------------------------------------
-    // Event binding
-    // ----------------------------------------------
-    /** Wire sheet-level clicks, field edits and the Escape key. */
-    bindEvents() {
-      const el = this.el;
+    lifecycle = {
+      open: () => {
+        this.metadata = this.data.initial(this.song);
+        this.el = document.createElement("div");
+        this.el.className = "dsheet-overlay";
+        this.el.setAttribute("data-download-sheet", "");
+        this.el.innerHTML = this.view.markup();
+        document.body.appendChild(this.el);
+        document.documentElement.classList.add("dsheet-lock");
 
-      el.addEventListener("click", (e) => {
-        if (e.target.closest("[data-dsheet-close]")) {
-          e.preventDefault();
-          this.close();
-        }
-      });
+        requestAnimationFrame(() => this.el.classList.add("is-open"));
 
-      el.querySelectorAll("[data-dsheet-field]").forEach((input) => {
-        input.addEventListener("input", () => {
-          this.metadata[input.dataset.dsheetField] = input.value;
+        this.events.bind();
+        setTimeout(
+          () => this.el?.querySelector("[data-dsheet-field='title']")?.focus(),
+          260
+        );
 
-          if (input.dataset.dsheetField === "coverUrl") {
+        return this;
+      },
+
+      close: () => {
+        if (!this.el || this.busy) return;
+
+        const el = this.el;
+        el.classList.remove("is-open");
+        document.documentElement.classList.remove("dsheet-lock");
+        document.removeEventListener("keydown", this.escHandler, true);
+        setTimeout(() => el.remove(), 320);
+        this.el = null;
+      },
+    };
+
+    events = {
+      bind: () => {
+        const el = this.el;
+
+        el.addEventListener("click", (event) => {
+          if (event.target.closest("[data-dsheet-close]")) {
+            event.preventDefault();
+            this.lifecycle.close();
+          }
+        });
+
+        el.querySelectorAll("[data-dsheet-field]").forEach((input) => {
+          input.addEventListener("input", () => {
+            this.metadata[input.dataset.dsheetField] = input.value;
+
+            if (input.dataset.dsheetField !== "coverUrl") return;
+
             const art = el.querySelector("[data-dsheet-art]");
+
             if (art) {
               art.src = input.value;
               art.style.opacity = "1";
             }
-          }
-        });
-      });
-
-      el.querySelector("[data-dsheet-cover-file]")?.addEventListener("change", (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-
-        const reader = new FileReader();
-        reader.onload = () => {
-          const dataUrl = String(reader.result || "");
-          this.metadata.coverUrl = dataUrl;
-
-          const urlInput = el.querySelector("[data-dsheet-field='coverUrl']");
-          if (urlInput) urlInput.value = dataUrl;
-
-          const art = el.querySelector("[data-dsheet-art]");
-          if (art) {
-            art.src = dataUrl;
-            art.style.opacity = "1";
-          }
-        };
-        reader.readAsDataURL(file);
-      });
-
-      el.querySelector("[data-dsheet-confirm]")?.addEventListener("click", () => this.handleDownload());
-
-      this.escHandler = (e) => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          this.close();
-        }
-      };
-      document.addEventListener("keydown", this.escHandler, true);
-    }
-
-    // ----------------------------------------------
-    // Progress display
-    // ----------------------------------------------
-    /** Update the inline progress bar and its label. */
-    setProgress(pct, label) {
-      const wrap = this.el?.querySelector("[data-dsheet-progress]");
-      const fill = this.el?.querySelector("[data-dsheet-progress-fill]");
-      const lbl = this.el?.querySelector("[data-dsheet-progress-label]");
-
-      if (wrap) wrap.hidden = false;
-      if (fill) fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-      if (lbl && label) lbl.textContent = label;
-    }
-
-    // ----------------------------------------------
-    // Download
-    // ----------------------------------------------
-    /** Validate the metadata, then download one song or the whole playlist. */
-    async handleDownload() {
-      if (this.busy) return;
-
-      const m = this.metadata;
-      if (!m.title.trim() || !m.artist.trim()) {
-        this.ui.state.showToast?.("Title and Artist are required", "warning");
-        return;
-      }
-
-      this.busy = true;
-      const btn = this.el.querySelector("[data-dsheet-confirm]");
-      if (btn) btn.disabled = true;
-
-      try {
-        if (this.playlist) {
-          const songs = this.playlist.songs
-            .map((id) => this.ui.state.getSongById(id))
-            .filter(Boolean);
-
-          for (let i = 0; i < songs.length; i++) {
-            const total = songs.length;
-            this.setProgress((i / total) * 100, `Downloading ${i + 1} / ${total}`);
-
-            await DownloadManager.downloadOne(
-              songs[i],
-              { ...m, title: songs[i].title || m.title, track: String(i + 1) },
-              {
-                onProgress: (p) =>
-                  this.setProgress(((i + p / 100) / total) * 100, `Downloading ${i + 1} / ${total}`),
-              }
-            );
-          }
-
-          this.setProgress(100, "Done");
-          this.ui.state.showToast?.(
-            `Downloaded ${songs.length} track${songs.length === 1 ? "" : "s"}`,
-            "success"
-          );
-        } else {
-          this.setProgress(2, "Fetching audio...");
-          await DownloadManager.downloadOne(this.song, m, {
-            onProgress: (p) => this.setProgress(p * 0.9, "Fetching audio..."),
           });
-          this.setProgress(100, "Done");
-          this.ui.state.showToast?.("Download ready", "success");
+        });
+
+        el.querySelector("[data-dsheet-cover-file]")?.addEventListener("change", (event) => {
+          const file = event.target.files?.[0];
+          if (!file) return;
+
+          const reader = new FileReader();
+
+          reader.onload = () => {
+            const dataUrl = String(reader.result || "");
+            this.metadata.coverUrl = dataUrl;
+
+            const urlInput = el.querySelector("[data-dsheet-field='coverUrl']");
+            if (urlInput) urlInput.value = dataUrl;
+
+            const art = el.querySelector("[data-dsheet-art]");
+
+            if (art) {
+              art.src = dataUrl;
+              art.style.opacity = "1";
+            }
+          };
+
+          reader.readAsDataURL(file);
+        });
+
+        el.querySelector("[data-dsheet-confirm]")?.addEventListener("click", () =>
+          this.download.run()
+        );
+
+        this.escHandler = (event) => {
+          if (event.key !== "Escape") return;
+
+          event.stopPropagation();
+          this.lifecycle.close();
+        };
+
+        document.addEventListener("keydown", this.escHandler, true);
+      },
+    };
+
+    download = {
+      progress: (percent, label) => {
+        const wrap = this.el?.querySelector("[data-dsheet-progress]");
+        const fill = this.el?.querySelector("[data-dsheet-progress-fill]");
+        const text = this.el?.querySelector("[data-dsheet-progress-label]");
+
+        if (wrap) wrap.hidden = false;
+        if (fill) fill.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+        if (text && label) text.textContent = label;
+      },
+
+      run: async () => {
+        if (this.busy) return;
+
+        const metadata = this.metadata;
+
+        if (!metadata.title.trim() || !metadata.artist.trim()) {
+          this.ui.state.showToast?.("Title and Artist are required", "warning");
+          return;
         }
 
-        this.onComplete?.();
-        this.busy = false;
-        if (btn) btn.disabled = false;
-        this.close();
-      } catch (err) {
-        console.error("[DownloadSheet] failed:", err);
-        this.busy = false;
-        if (btn) btn.disabled = false;
+        this.busy = true;
+        const button = this.el.querySelector("[data-dsheet-confirm]");
+        if (button) button.disabled = true;
 
-        this.setProgress(0, err?.message || "Download failed");
-        this.ui.state.showToast?.(err?.message || "Download failed", "error");
-      }
+        try {
+          if (this.playlist) {
+            const songs = this.playlist.songs
+              .map((id) => this.ui.state.getSongById(id))
+              .filter(Boolean);
+
+            for (let index = 0; index < songs.length; index++) {
+              const total = songs.length;
+              this.download.progress((index / total) * 100, `Downloading ${index + 1} / ${total}`);
+
+              await DownloadManager.downloadOne(
+                songs[index],
+                { ...metadata, title: songs[index].title || metadata.title, track: String(index + 1) },
+                {
+                  onProgress: (percent) =>
+                    this.download.progress(
+                      ((index + percent / 100) / total) * 100,
+                      `Downloading ${index + 1} / ${total}`
+                    ),
+                }
+              );
+            }
+
+            this.download.progress(100, "Done");
+            this.ui.state.showToast?.(
+              `Downloaded ${songs.length} track${songs.length === 1 ? "" : "s"}`,
+              "success"
+            );
+          } else {
+            this.download.progress(2, "Fetching audio...");
+            await DownloadManager.downloadOne(this.song, metadata, {
+              onProgress: (percent) => this.download.progress(percent * 0.9, "Fetching audio..."),
+            });
+            this.download.progress(100, "Done");
+            this.ui.state.showToast?.("Download ready", "success");
+          }
+
+          this.onComplete?.();
+          this.busy = false;
+          if (button) button.disabled = false;
+          this.lifecycle.close();
+        } catch (error) {
+          console.error("[DownloadSheet] failed:", error);
+          this.busy = false;
+          if (button) button.disabled = false;
+
+          this.download.progress(0, error?.message || "Download failed");
+          this.ui.state.showToast?.(error?.message || "Download failed", "error");
+        }
+      },
+    };
+
+    open() {
+      return this.lifecycle.open();
+    }
+
+    close() {
+      return this.lifecycle.close();
+    }
+
+    render() {
+      return this.view.markup();
+    }
+
+    bindEvents() {
+      return this.events.bind();
+    }
+
+    setProgress(percent, label) {
+      return this.download.progress(percent, label);
+    }
+
+    handleDownload() {
+      return this.download.run();
     }
   }
 
-  // //////////////////////////////////////////////////////////////////////
-  // Download manager
-  // //////////////////////////////////////////////////////////////////////
+  class DownloadManager {
+    static sheet = {
+      open: (song, options = {}) => {
+        if (!song) return;
 
-  /** Fetch audio, write tags and hand the finished file to the browser. */
-  const DownloadManager = {
-    openSheet(song, options = {}) {
-      if (!song) return;
-      new DownloadSheet(window.uiManager, { song, ...options }).open();
-    },
+        new DownloadSheet(window.uiManager, { song, ...options }).open();
+      },
 
-    openPlaylistSheet(playlist) {
-      if (!playlist) return;
-      new DownloadSheet(window.uiManager, { playlist }).open();
-    },
+      openPlaylist: (playlist) => {
+        if (!playlist) return;
 
-    /** Fetch one audio file, tag it, and trigger the browser download. */
-    async downloadOne(song, metadata, opts = {}) {
-      const onProgress = opts.onProgress || (() => {});
-      const audioUrl = this.audioUrl(song);
-      if (!audioUrl) throw new Error("Audio source not found");
+        new DownloadSheet(window.uiManager, { playlist }).open();
+      },
+    };
 
-      let raw;
-      onProgress(4);
-      try {
-        const res = await fetch(audioUrl, { mode: "cors", credentials: "omit" });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        raw = await res.arrayBuffer();
-      } catch (err) {
-        // CORS blocked or offline - fall back to a raw link download.
-        console.warn("[Download] Tagged download failed, falling back to direct link:", err);
-        triggerDownloadUrl(audioUrl, this.makeFilename(metadata));
-        throw new Error("Server blocked cross-origin access - downloaded raw file instead of tagged.");
-      }
-      onProgress(55);
+    static audio = {
+      url: (song) => {
+        const base = Config.AUDIO_CDN_BASE;
+        if (!base || !song?.id) return song?.downloadPath || "";
 
-      const audioBuf = stripExistingID3(raw);
-      const writer = new ID3v2Writer();
-      writer
-        .text("TIT2", metadata.title)
-        .text("TPE1", metadata.artist)
-        .text("TPE2", metadata.albumArtist || metadata.artist)
-        .text("TALB", metadata.album)
-        .text("TYER", metadata.year)
-        .text("TCON", metadata.genre)
-        .text("TRCK", metadata.track)
-        .text("TPOS", metadata.disc)
-        .text("TCOM", metadata.composer)
-        .text("TENC", "MyBeats")
-        .text("TSSE", "MyBeats")
-        .comment(metadata.comment || "");
-      onProgress(70);
+        return `${base}/${song.id}.mp3`;
+      },
 
-      const cover = await this.coverBytes(metadata);
-      if (cover) writer.picture(cover.bytes, cover.mime, 0x03, "");
-      onProgress(85);
+      cover: async (metadata) => {
+        const url = metadata?.coverUrl;
+        if (!url) return null;
 
-      const tag = writer.build();
-      const out = new Uint8Array(tag.length + audioBuf.byteLength);
-      out.set(tag, 0);
-      out.set(new Uint8Array(audioBuf), tag.length);
+        try {
+          const response = await fetch(url, { mode: "cors", credentials: "omit" });
+          if (!response.ok) return null;
 
-      triggerDownloadBlob(new Blob([out], { type: "audio/mpeg" }), this.makeFilename(metadata));
-      onProgress(100);
-    },
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          const mime = response.headers.get("content-type") || Files.mime(url);
 
-    /** Resolve the CDN URL for a song's audio file. */
-    audioUrl(song) {
-      const base = Config.AUDIO_CDN_BASE;
-      if (!base || !song?.id) return song?.downloadPath || "";
-      return `${base}/${song.id}.mp3`;
-    },
+          return { bytes, mime };
+        } catch (error) {
+          console.warn("[Download] Cover fetch failed:", error);
+          return null;
+        }
+      },
 
-    /** Fetch cover artwork for embedding, if the metadata provides a URL. */
-    async coverBytes(metadata) {
-      const url = metadata?.coverUrl;
-      if (!url) return null;
+      filename: (metadata) => {
+        const artist = Files.sanitize(metadata.artist, "Unknown Artist");
+        const title = Files.sanitize(metadata.title, "Untitled");
+        const track = Files.sanitize(metadata.track, "");
+        const prefix = track ? `${track.padStart(2, "0")} ` : "";
 
-      try {
-        const res = await fetch(url, { mode: "cors", credentials: "omit" });
-        if (!res.ok) return null;
+        return `${artist} - ${prefix}${title}.mp3`.replace(/\s+/g, " ").trim();
+      },
+    };
 
-        const buf = new Uint8Array(await res.arrayBuffer());
-        const mime = res.headers.get("content-type") || guessMime(url);
-        return { bytes: buf, mime };
-      } catch (e) {
-        console.warn("[Download] Cover fetch failed:", e);
-        return null;
-      }
-    },
+    static download = {
+      one: async (song, metadata, options = {}) => {
+        const onProgress = options.onProgress || (() => {});
+        const audioUrl = DownloadManager.audio.url(song);
 
-    /** Build an `Artist - 01 Title.mp3` filename. */
-    makeFilename(metadata) {
-      const artist = sanitizeFilename(metadata.artist, "Unknown Artist");
-      const title = sanitizeFilename(metadata.title, "Untitled");
-      const track = sanitizeFilename(metadata.track, "");
-      const prefix = track ? `${track.padStart(2, "0")} ` : "";
-      return `${artist} - ${prefix}${title}.mp3`.replace(/\s+/g, " ").trim();
-    },
-  };
+        if (!audioUrl) throw new Error("Audio source not found");
 
-  // //////////////////////////////////////////////////////////////////////
-  // Video controller
-  // //////////////////////////////////////////////////////////////////////
+        let raw;
+        onProgress(4);
 
-  const videoSvg = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="3"/><polygon points="10,9 16,12 10,15" fill="currentColor" stroke="none"/><path d="M16 10l5-3v10l-5-3"/></svg>`;
+        try {
+          const response = await fetch(audioUrl, { mode: "cors", credentials: "omit" });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-  /** Swaps the album artwork for a YouTube player while a video is open. */
+          raw = await response.arrayBuffer();
+        } catch (error) {
+          console.warn("[Download] Tagged download failed, falling back to direct link:", error);
+          Files.saveUrl(audioUrl, DownloadManager.audio.filename(metadata));
+          throw new Error("Server blocked cross-origin access - downloaded raw file instead of tagged.");
+        }
+
+        onProgress(55);
+
+        const audioBuffer = Files.stripId3(raw);
+        const writer = new ID3v2Writer();
+
+        writer
+          .text("TIT2", metadata.title)
+          .text("TPE1", metadata.artist)
+          .text("TPE2", metadata.albumArtist || metadata.artist)
+          .text("TALB", metadata.album)
+          .text("TYER", metadata.year)
+          .text("TCON", metadata.genre)
+          .text("TRCK", metadata.track)
+          .text("TPOS", metadata.disc)
+          .text("TCOM", metadata.composer)
+          .text("TENC", "MyBeats")
+          .text("TSSE", "MyBeats")
+          .comment(metadata.comment || "");
+
+        onProgress(70);
+
+        const cover = await DownloadManager.audio.cover(metadata);
+        if (cover) writer.picture(cover.bytes, cover.mime, 0x03, "");
+
+        onProgress(85);
+
+        const tag = writer.build();
+        const out = new Uint8Array(tag.length + audioBuffer.byteLength);
+
+        out.set(tag, 0);
+        out.set(new Uint8Array(audioBuffer), tag.length);
+
+        Files.saveBlob(
+          new Blob([out], { type: "audio/mpeg" }),
+          DownloadManager.audio.filename(metadata)
+        );
+
+        onProgress(100);
+      },
+    };
+
+    static openSheet(song, options) {
+      return DownloadManager.sheet.open(song, options);
+    }
+
+    static openPlaylistSheet(playlist) {
+      return DownloadManager.sheet.openPlaylist(playlist);
+    }
+
+    static downloadOne(song, metadata, options) {
+      return DownloadManager.download.one(song, metadata, options);
+    }
+
+    static audioUrl(song) {
+      return DownloadManager.audio.url(song);
+    }
+
+    static coverBytes(metadata) {
+      return DownloadManager.audio.cover(metadata);
+    }
+
+    static makeFilename(metadata) {
+      return DownloadManager.audio.filename(metadata);
+    }
+  }
+
   class VideoController {
+    static icons = {
+      video: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="3"/><polygon points="10,9 16,12 10,15" fill="currentColor" stroke="none"/><path d="M16 10l5-3v10l-5-3"/></svg>`,
+    };
+
     constructor(ui) {
       this.ui = ui;
       this.service = new YouTubeService();
@@ -760,223 +829,231 @@
       return !!this.ui.state.isVideoOpen;
     }
 
-    // ----------------------------------------------
-    // Public API
-    // ----------------------------------------------
-    /** Open the video for `song`, or close it when already open. */
-    toggle(song) {
-      if (this.isActive) return this.close();
-      return this.open(song || this.ui.state.currentSong);
-    }
+    video = {
+      open: async (song) => {
+        if (!song || this.busy) return;
 
-    /** Find and mount a YouTube player for `song`. */
-    async open(song) {
-      if (!song || this.busy) return;
+        const wrapper = DOM.id(ElementIds.ALBUM_WRAPPER);
+        if (!wrapper) return;
 
-      const wrapper = DOM.id(ElementIds.ALBUM_WRAPPER);
-      if (!wrapper) return;
+        this.busy = true;
+        wrapper.classList.add("video-mode", "is-loading");
+        wrapper.innerHTML = `<div class="video-loading"><div class="spnr-circle"></div><span>Finding music video...</span></div>`;
 
-      this.busy = true;
-      wrapper.classList.add("video-mode", "is-loading");
-      wrapper.innerHTML = `<div class="video-loading"><div class="spnr-circle"></div><span>Finding music video...</span></div>`;
+        let result = null;
+        let error = null;
 
-      let result = null;
-      let err = null;
+        try {
+          result = await this.service.findMusicVideo(song);
+        } catch (failure) {
+          error = failure;
+        }
 
-      try {
-        result = await this.service.findMusicVideo(song);
-      } catch (e) {
-        err = e;
-      }
+        if (!result) {
+          wrapper.classList.remove("is-loading");
+          wrapper.innerHTML = this.view.error(error);
 
-      if (!result) {
+          wrapper
+            .querySelector("[data-video-retry]")
+            ?.addEventListener("click", () => {
+              this.busy = false;
+              this.video.open(song);
+            });
+
+          wrapper
+            .querySelector("[data-video-close]")
+            ?.addEventListener("click", () => {
+              this.busy = false;
+              this.view.restore();
+              this.view.drawer();
+            });
+
+          this.busy = false;
+          return;
+        }
+
+        this.activeVideoId = result.videoId;
+        this.ui.state.isVideoOpen = true;
+        this.ui.state.videoInfo = {
+          videoId: result.videoId,
+          title: result.title,
+          channel: result.channel,
+        };
+        this.view.drawer();
+
+        if (this.ui.state.isPlaying) this.ui.audioPlayer.togglePlay();
+
         wrapper.classList.remove("is-loading");
+        wrapper.innerHTML = `<div class="yt-player-host" id="yt-player-host"></div>`;
 
-        const msg = err ? Utils.esc(err.message) : "No matching video found.";
-        wrapper.innerHTML = `
+        const host = wrapper.querySelector("#yt-player-host");
+        this.player = await this.service.createPlayer(host, result.videoId, { autoplay: true });
+        this.busy = false;
+      },
+
+      close: ({ resumeAudio = true } = {}) => {
+        this.service.destroyPlayer();
+        this.player = null;
+        this.activeVideoId = null;
+        this.ui.state.isVideoOpen = false;
+        this.ui.state.videoInfo = null;
+        this.busy = false;
+
+        this.view.restore();
+        this.view.drawer();
+
+        if (resumeAudio && this.ui.state.currentSong && !this.ui.state.isPlaying) {
+          this.ui.audioPlayer.togglePlay();
+        }
+      },
+    };
+
+    view = {
+      error: (error) => {
+        const message = error ? Utils.esc(error.message) : "No matching video found.";
+
+        return `
           <div class="video-error">
             <p class="video-error-title">Video unavailable</p>
-            <p class="video-error-msg">${msg}</p>
+            <p class="video-error-msg">${message}</p>
             <p class="video-error-hint">Add a YouTube Data API key in Settings → YouTube to enable video search.</p>
             <div class="video-error-actions">
               <button type="button" class="dsheet-btn ghost" data-video-retry>Try again</button>
               <button type="button" class="dsheet-btn ghost" data-video-close>Back to artwork</button>
             </div>
           </div>`;
+      },
 
-        wrapper
-          .querySelector("[data-video-retry]")
-          ?.addEventListener("click", () => {
-            this.busy = false;
-            this.open(song);
-          });
+      restore: () => {
+        const wrapper = DOM.id(ElementIds.ALBUM_WRAPPER);
+        if (!wrapper) return;
 
-        wrapper
-          .querySelector("[data-video-close]")
-          ?.addEventListener("click", () => {
-            this.busy = false;
-            this.restoreArtwork();
-            this.updateDrawerUI();
-          });
+        const song = this.ui.state.currentSong;
+        wrapper.classList.remove("video-mode", "is-loading");
 
-        this.busy = false;
-        return;
-      }
-
-      this.activeVideoId = result.videoId;
-      this.ui.state.isVideoOpen = true;
-      this.ui.state.videoInfo = {
-        videoId: result.videoId,
-        title: result.title,
-        channel: result.channel,
-      };
-      this.updateDrawerUI();
-
-      // Pause the audio track while the video plays.
-      if (this.ui.state.isPlaying) this.ui.audioPlayer.togglePlay();
-
-      wrapper.classList.remove("is-loading");
-      wrapper.innerHTML = `<div class="yt-player-host" id="yt-player-host"></div>`;
-
-      const host = wrapper.querySelector("#yt-player-host");
-      this.player = await this.service.createPlayer(host, result.videoId, { autoplay: true });
-      this.busy = false;
-    }
-
-    /** Destroy the player and restore the album artwork. */
-    close({ resumeAudio = true } = {}) {
-      this.service.destroyPlayer();
-      this.player = null;
-      this.activeVideoId = null;
-      this.ui.state.isVideoOpen = false;
-      this.ui.state.videoInfo = null;
-      this.busy = false;
-
-      this.restoreArtwork();
-      this.updateDrawerUI();
-
-      if (resumeAudio && this.ui.state.currentSong && !this.ui.state.isPlaying) {
-        this.ui.audioPlayer.togglePlay();
-      }
-    }
-
-    /** Close an open video when the song changes; otherwise refresh the button. */
-    onSongChange() {
-      if (this.isActive) this.close({ resumeAudio: false });
-      else this.updateDrawerUI();
-    }
-
-    // ----------------------------------------------
-    // Internal UI sync
-    // ----------------------------------------------
-    /** Put the current song's cover back into the album wrapper. */
-    restoreArtwork() {
-      const wrapper = DOM.id(ElementIds.ALBUM_WRAPPER);
-      if (!wrapper) return;
-
-      const song = this.ui.state.currentSong;
-      wrapper.classList.remove("video-mode", "is-loading");
-
-      if (!song) {
-        wrapper.innerHTML = "";
-        return;
-      }
-
-      wrapper.innerHTML = `<img src="${Utils.esc(song.coverUrl)}" alt="${Utils.esc(song.title)}" class="album-art">`;
-    }
-
-    /** Reflect the video state on the video button and wrapper. */
-    updateDrawerUI() {
-      const btn = DOM.id(ElementIds.VIDEO_BUTTON);
-      if (btn) {
-        const active = this.isActive;
-        btn.classList.toggle(StateClasses.ACTIVE, active);
-        btn.setAttribute("title", active ? "Listen to Audio" : "Watch Video");
-        btn.setAttribute("aria-label", active ? "Listen to Audio" : "Watch Video");
-        btn.innerHTML = active ? Icons.player.play(18) : videoSvg;
-      }
-
-      const wrapper = DOM.id(ElementIds.ALBUM_WRAPPER);
-      if (wrapper) wrapper.classList.toggle("video-mode", this.isActive);
-    }
-  }
-
-  // //////////////////////////////////////////////////////////////////////
-  // Bootstrap
-  // //////////////////////////////////////////////////////////////////////
-
-  /** Lazily attach download/video controllers to the shared UIManager. */
-  function ensureController() {
-    const ui = window.uiManager;
-    if (!ui) return null;
-
-    if (!ui.videoController) ui.videoController = new VideoController(ui);
-
-    if (!ui.downloadSheet) {
-      ui.downloadSheet = {
-        open: (song, opts) => DownloadManager.openSheet(song, opts),
-        openPlaylist: (pl) => DownloadManager.openPlaylistSheet(pl),
-      };
-    }
-    return ui;
-  }
-  /** Install the delegated download action handlers exactly once. */
-  function installDelegates() {
-    if (document.mbDownloadDelegated) return;
-    document.mbDownloadDelegated = true;
-
-    // Capture phase so we beat song-row click handlers.
-    document.addEventListener(
-      "click",
-      (e) => {
-        const dl = e.target.closest('[data-action="download-song"]');
-        if (dl) {
-          e.preventDefault();
-          e.stopPropagation();
-
-          const song = window.uiManager?.state?.getSongById(dl.dataset.songId);
-          if (song) {
-            ensureController();
-            DownloadManager.openSheet(song);
-          } else {
-            window.uiManager?.state?.showToast?.("Song not found", "error");
-          }
+        if (!song) {
+          wrapper.innerHTML = "";
           return;
         }
 
-        const dlPl = e.target.closest('[data-action="download-playlist"]');
-        if (dlPl) {
-          e.preventDefault();
-          e.stopPropagation();
+        wrapper.innerHTML = `<img src="${Utils.esc(song.coverUrl)}" alt="${Utils.esc(song.title)}" class="album-art">`;
+      },
+
+      drawer: () => {
+        const button = DOM.id(ElementIds.VIDEO_BUTTON);
+
+        if (button) {
+          const active = this.isActive;
+          button.classList.toggle(StateClasses.ACTIVE, active);
+          button.setAttribute("title", active ? "Listen to Audio" : "Watch Video");
+          button.setAttribute("aria-label", active ? "Listen to Audio" : "Watch Video");
+          button.innerHTML = active ? Icons.player.play(18) : VideoController.icons.video;
+        }
+
+        const wrapper = DOM.id(ElementIds.ALBUM_WRAPPER);
+        if (wrapper) wrapper.classList.toggle("video-mode", this.isActive);
+      },
+    };
+
+    toggle(song) {
+      if (this.isActive) return this.video.close();
+
+      return this.video.open(song || this.ui.state.currentSong);
+    }
+
+    open(song) {
+      return this.video.open(song);
+    }
+
+    close(options) {
+      return this.video.close(options);
+    }
+
+    onSongChange() {
+      if (this.isActive) this.video.close({ resumeAudio: false });
+      else this.view.drawer();
+    }
+
+    updateDrawerUI() {
+      return this.view.drawer();
+    }
+
+    restoreArtwork() {
+      return this.view.restore();
+    }
+  }
+
+  const Setup = {
+    controller: () => {
+      const ui = window.uiManager;
+      if (!ui) return null;
+
+      if (!ui.videoController) ui.videoController = new VideoController(ui);
+
+      return ui;
+    },
+
+    delegates: () => {
+      if (document.mbDownloadDelegated) return;
+
+      document.mbDownloadDelegated = true;
+
+      document.addEventListener(
+        "click",
+        (event) => {
+          const songButton = event.target.closest('[data-action="download-song"]');
+
+          if (songButton) {
+            event.preventDefault();
+            event.stopPropagation();
+
+            const song = window.uiManager?.state?.getSongById(songButton.dataset.songId);
+
+            if (!song) {
+              window.uiManager?.state?.showToast?.("Song not found", "error");
+              return;
+            }
+
+            Setup.controller();
+            DownloadManager.openSheet(song);
+            return;
+          }
+
+          const playlistButton = event.target.closest('[data-action="download-playlist"]');
+          if (!playlistButton) return;
+
+          event.preventDefault();
+          event.stopPropagation();
 
           const state = window.uiManager?.state;
           const playlist =
-            state?.playlists?.find((p) => p.name === state.selectedPlaylistName) ||
-            state?.playlists?.find((p) => String(p.id) === String(state.selectedPlaylistId));
+            state?.playlists?.find((item) => item.name === state.selectedPlaylistName) ||
+            state?.playlists?.find((item) => String(item.id) === String(state.selectedPlaylistId));
 
-          if (playlist) {
-            ensureController();
-            DownloadManager.openPlaylistSheet(playlist);
-          } else {
+          if (!playlist) {
             state?.showToast?.("Playlist not found", "error");
+            return;
           }
-        }
-      },
-      true
-    );
-  }
 
-  installDelegates();
-  ensureController();
+          Setup.controller();
+          DownloadManager.openPlaylistSheet(playlist);
+        },
+        true
+      );
+    },
+  };
 
-  const iv = setInterval(() => {
-    if (window.uiManager) {
-      ensureController();
-      clearInterval(iv);
-    }
+  Setup.delegates();
+  Setup.controller();
+
+  const poll = setInterval(() => {
+    if (!window.uiManager) return;
+
+    Setup.controller();
+    clearInterval(poll);
   }, 250);
 
-  window.addEventListener("load", ensureController);
+  window.addEventListener("load", Setup.controller);
 
   window.MyBeats = window.MyBeats || {};
   window.MyBeats.Downloads = {
@@ -985,6 +1062,6 @@
     DownloadSheet,
     DownloadManager,
     VideoController,
-    install: ensureController,
+    install: Setup.controller,
   };
 })();

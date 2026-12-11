@@ -1,79 +1,31 @@
-/**
- * navigator/routes/playlists/browse.js — Playlists route
- * ---------------------------------------------------------------------------
- * Renders the playlists index and the track list of a single playlist.
- *
- *   Playlists
- *     render()          Page shell: header + grid or viewer
- *     playlistsGrid()   Mosaic cards for every playlist
- *     playlistViewer()  Track list for one playlist
- */
 class Playlists {
   constructor(ui) {
     this.ui = ui;
   }
 
-  viewPlaylist(name) {
-    this.ui.state.selectedPlaylistName = name;
-    this.ui.render();
-  }
-
-  /** Open the first available playlist-creation flow. */
-  openCreateModal() {
-    if (window.favoritesPlaylists && typeof window.favoritesPlaylists.createNewPlaylist === "function") {
-      window.favoritesPlaylists.createNewPlaylist();
-      return;
-    }
-
-    if (window.uiManager && typeof window.uiManager.createPlaylist === "function") {
-      window.uiManager.createPlaylist();
-      return;
-    }
-
-    const modal = DOM.id(ElementIds.CREATE_PLAYLIST_MODAL);
-    if (modal) {
-      modal.classList.remove(StateClasses.HIDDEN);
-      modal.classList.add(StateClasses.IS_OPEN);
-      return;
-    }
-
-    console.warn("[Playlists] No create playlist flow found.");
-    if (window.popups && typeof window.popups.toast === "function") {
-      window.popups.toast({
-        type: "warning",
-        message: "Playlist creation is unavailable right now."
-      });
-    }
-  }
-
-  /** Page shell: the index grid, or one playlist when a name is selected. */
-  render() {
-    const state = this.ui.state;
-    const viewing = state.selectedPlaylistName;
-
-    return `
+  markup = {
+    page: (viewing) => `
       <div data-page="playlists" class="page animate-fadeInUp">
         <header class="pageHeader">
           <h1 class="pageTitle">${viewing || "Playlists"}</h1>
           ${
-            !viewing
-              ? `<button class="action-btn primary" style="width: auto; padding: 0 1rem; border-radius: 999px; font-weight: 600;" onclick="window.uiManager.playlistsPage.openCreateModal()">+ New</button>`
-              : `<button class="action-btn" style="width: auto; padding: 0 1rem; border-radius: 999px; font-weight: 600;" onclick="window.uiManager.playlistsPage.viewPlaylist(null)">&larr; Back</button>`
+            viewing
+              ? `<button class="action-btn" style="width: auto; padding: 0 1rem; border-radius: 999px; font-weight: 600;" onclick="window.uiManager.playlistsPage.viewPlaylist(null)">&larr; Back</button>`
+              : `<button class="action-btn primary" style="width: auto; padding: 0 1rem; border-radius: 999px; font-weight: 600;" onclick="window.uiManager.playlistsPage.openCreateModal()">+ New</button>`
           }
         </header>
-        ${viewing ? this.playlistViewer(viewing) : this.playlistsGrid()}
+        ${viewing ? this.markup.viewer(viewing) : this.markup.grid()}
       </div>
-    `;
-  }
+    `,
 
-  /** Mosaic cards for every playlist in the library. */
-  playlistsGrid() {
-    const state = this.ui.state;
-    if (!state.playlists.length) {
-      return `<div style="text-align: center; padding: 4rem 0; color: rgba(var(--textSecondary)/1);">No playlists yet.</div>`;
-    }
+    grid: () => {
+      const state = this.ui.state;
 
-    return `
+      if (!state.playlists.length) {
+        return `<div style="text-align: center; padding: 4rem 0; color: rgba(var(--textSecondary)/1);">No playlists yet.</div>`;
+      }
+
+      return `
       <div class="playlist-grid animate-fadeInUp">
         ${state.playlists
           .map((playlist) => {
@@ -99,17 +51,17 @@ class Playlists {
           .join("")}
       </div>
     `;
-  }
+    },
 
-  /** Track list for the playlist called `name`. */
-  playlistViewer(name) {
-    const state = this.ui.state;
-    const playlist = state.playlists.find((p) => p.name === name);
-    if (!playlist) return `<div>Playlist not found</div>`;
+    viewer: (name) => {
+      const state = this.ui.state;
+      const playlist = state.playlists.find((entry) => entry.name === name);
 
-    const songs = playlist.songs.map((id) => state.getSongById(id)).filter(Boolean);
+      if (!playlist) return `<div>Playlist not found</div>`;
 
-    return `
+      const songs = playlist.songs.map((id) => state.getSongById(id)).filter(Boolean);
+
+      return `
       <div class="animate-fadeInUp">
         <div class="viewer-header">
           <p style="color: rgba(var(--textSecondary)/1); font-size: 0.9rem;">Experience this playlist curated by you.<br>${songs.length} Songs</p>
@@ -124,9 +76,9 @@ class Playlists {
         <div style="display: flex; flex-direction: column; gap: 0.5rem;">
           ${songs
             .map(
-              (song, i) => `
+              (song, index) => `
             <div class="list-row" data-song-id="${song.id}" data-playlist-id="${playlist.id}" data-play-source="playlist" style="cursor: pointer;" onclick="window.pagesActions.playSong(this.dataset.songId, 'playlist')">
-              <span style="color: rgba(var(--textOthers)/1); font-size: 0.85rem; font-weight: 600; text-align: center;">${i + 1}</span>
+              <span style="color: rgba(var(--textOthers)/1); font-size: 0.85rem; font-weight: 600; text-align: center;">${index + 1}</span>
               <img src="${song.coverUrl}" class="row-thumb">
               <div style="min-width: 0;"><span class="row-title">${Utils.esc(song.title)}</span><span class="row-sub">${Utils.esc(song.artist)} • ${Utils.esc(song.album)}</span></div>
               <button class="ui-more-btn" data-more-song="${song.id}" onclick="event.stopPropagation();">${Icons.general.moreHoriz(20)}</button>
@@ -137,5 +89,19 @@ class Playlists {
         </div>
       </div>
     `;
+    },
+  };
+
+  render() {
+    return this.markup.page(this.ui.state.selectedPlaylistName);
+  }
+
+  viewPlaylist(name) {
+    this.ui.state.selectedPlaylistName = name;
+    this.ui.render();
+  }
+
+  openCreateModal() {
+    window.favoritesPlaylists.createNewPlaylist();
   }
 }
