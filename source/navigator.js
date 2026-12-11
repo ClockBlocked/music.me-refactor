@@ -34,7 +34,7 @@ class Spinner {
     delay: 0,
     minDuration: 0,
     autoHideAfter: 0,
-    zIndex: 20,
+    zIndex: 9999999,
   };
 
   static registry = new Set();
