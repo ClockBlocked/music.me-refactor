@@ -10,11 +10,11 @@
 (function () {
   'use strict';
 
+  const BASE_URL = new URL('./', document.baseURI);
   const CFG = {
-    swPath: '/music.me/serviceWorker.js',
-    swScope: '/music.me/',
+    swPath: new URL('serviceWorker.js', BASE_URL).pathname,
+    swScope: BASE_URL.pathname,
     syncTag: 'content-sync',
-    whatsNewUrl: 'https://clockblocked.github.io/music.me/?page=whats-new',
     checkThrottleMs: 10 * 60 * 1000,
     periodicSyncIntervalMs: 6 * 60 * 60 * 1000,
     widgetTag: 'now-playing',
@@ -228,11 +228,10 @@
       scheduleUpdateChecks(reg);
       registerPeriodicSync(reg);
 
-      window.dispatchEvent(new CustomEvent('sw:ready', { detail: { registration: reg } }));
+      if (window.AppEvents) AppEvents.emit(Events.PWA_READY, { registration: reg });
       return reg;
     } catch (err) {
       console.warn('[PWA] SW registration failed:', err.message);
-      window.dispatchEvent(new CustomEvent('sw:registration-failed', { detail: { error: err.message } }));
       return null;
     }
   }
@@ -321,65 +320,11 @@
      SW messages → app events
      ------------------------------------------------------------------------- */
   function wireServiceWorkerMessages() {
+    if (!('serviceWorker' in navigator)) return;
     navigator.serviceWorker.addEventListener('message', (event) => {
       const data = event.data || {};
-
-      switch (data.type) {
-        case 'LIBRARY_UPDATED':
-          showLibraryUpdateToast();
-          break;
-
-        case 'CONTENT_SYNCED':
-          window.dispatchEvent(new CustomEvent('mybeats:content-synced', {
-            detail: { version: data.version, refreshed: data.refreshed }
-          }));
-          refreshContentImages();
-          break;
-
-        case 'NOTIFICATION_CLICK':
-          window.dispatchEvent(new CustomEvent('mybeats:notification-click', {
-            detail: { action: data.action, data: data.data }
-          }));
-          break;
-
-        case 'SONG_CACHED':
-          window.dispatchEvent(new CustomEvent('mybeats:song-cached', { detail: { url: data.url } }));
-          break;
-
-        case 'SONG_DELETED':
-          window.dispatchEvent(new CustomEvent('mybeats:song-deleted', { detail: { url: data.url } }));
-          break;
-
-        case 'CACHE_STATUS_RESULT':
-          window.dispatchEvent(new CustomEvent('mybeats:cache-status', { detail: data }));
-          break;
-
-        case 'CACHE_CLEARED':
-          window.dispatchEvent(new CustomEvent('mybeats:cache-cleared', { detail: { storeName: data.storeName } }));
-          break;
-
-        case 'QUOTA_EXPANDED':
-          window.dispatchEvent(new CustomEvent('mybeats:quota-expanded', { detail: data }));
-          break;
-
-        case 'CACHE_URLS_RESULT':
-          window.dispatchEvent(new CustomEvent('mybeats:cache-urls-result', { detail: { results: data.results } }));
-          break;
-
-        case 'SYNC_CACHE_RECENT':
-          window.dispatchEvent(new CustomEvent('mybeats:sync-cache-recent'));
-          break;
-
-        case 'SW_ACTIVATED':
-          window.dispatchEvent(new CustomEvent('sw:activated', { detail: { version: data.version } }));
-          break;
-
-        // Fallback: forward everything
-        default:
-          if (data.type) {
-            window.dispatchEvent(new CustomEvent('sw:message', { detail: data }));
-          }
-      }
+      if (data.type === 'LIBRARY_UPDATED') showLibraryUpdateToast();
+      else if (data.type === 'CONTENT_SYNCED') refreshContentImages();
     });
   }
 
@@ -390,20 +335,7 @@
       body: 'New music content is available now!',
       sticky: true,
       actions: [
-        {
-          label: "What's new",
-          primary: true,
-          onClick: () => {
-            window.dispatchEvent(new CustomEvent('mybeats:navigate', { detail: { page: 'whats-new' } }));
-            try {
-              if (window.Router && typeof window.Router.navigate === 'function') {
-                window.Router.navigate('whats-new');
-                return;
-              }
-            } catch { /* noop */ }
-            window.location.assign(CFG.whatsNewUrl);
-          }
-        },
+        { label: 'Reload', primary: true, onClick: () => window.location.reload() },
         { label: 'Close', onClick: () => {} }
       ]
     });
@@ -434,7 +366,6 @@
         body: 'Cached pages and artwork are still available.',
         duration: 4000
       });
-      window.dispatchEvent(new CustomEvent('sw:offline'));
     });
     window.addEventListener('online', () => {
       STATE.isOnline = true;
@@ -445,51 +376,36 @@
         duration: 3000
       });
       if (STATE.registration) STATE.registration.update().catch(() => {});
-      window.dispatchEvent(new CustomEvent('sw:online'));
     });
-  }
-
-  /* -------------------------------------------------------------------------
-     Deep links (?page=, ?share=, protocol handler)
-     ------------------------------------------------------------------------- */
-  function wireDeepLinks() {
-    const params = new URLSearchParams(window.location.search);
-
-    const page = params.get('page');
-    if (page) {
-      const go = () => {
-        window.dispatchEvent(new CustomEvent('mybeats:navigate', { detail: { page } }));
-        try {
-          if (window.Router && typeof window.Router.navigate === 'function') window.Router.navigate(page);
-        } catch { /* noop */ }
-      };
-      if (document.readyState === 'complete') go();
-      else window.addEventListener('load', () => setTimeout(go, 300));
-    }
-
-    if (params.get('share') === '1') {
-      window.dispatchEvent(new CustomEvent('mybeats:shared', {
-        detail: {
-          title: params.get('shared_title') || '',
-          text: params.get('shared_text') || '',
-          url: params.get('shared_url') || ''
-        }
-      }));
-    }
-
-    const q = params.get('q');
-    if (q && q.indexOf('web+mybeats:') === 0) {
-      window.dispatchEvent(new CustomEvent('mybeats:protocol', {
-        detail: { query: q.replace('web+mybeats:', '') }
-      }));
-    }
   }
 
   /* -------------------------------------------------------------------------
      Widgets
      ------------------------------------------------------------------------- */
   function wireWidgets() {
-    window.addEventListener('mybeats:trackchange', (e) => updateWidget(e.detail || {}));
+    if (!window.AppEvents) return;
+    const scope = AppEvents.scope('pwa-widgets');
+    const push = (isPlaying) => {
+      const song = window.state?.currentSong;
+      if (!song) return;
+      updateWidget({
+        title: song.title,
+        artist: song.artist,
+        albumArt: song.coverUrl || song.artwork,
+        isPlaying
+      });
+    };
+    scope.on(Events.SONG_CHANGE, (event) => {
+      const song = event.detail?.song;
+      if (!song) return;
+      updateWidget({
+        title: song.title,
+        artist: song.artist,
+        albumArt: song.coverUrl || song.artwork,
+        isPlaying: !!window.state?.isPlaying
+      });
+    });
+    scope.on(Events.PLAYBACK_STATE, (event) => push(!!event.detail?.isPlaying));
   }
 
   async function updateWidget(track) {
@@ -606,7 +522,6 @@
      ------------------------------------------------------------------------- */
   async function init() {
     wireConnectivity();
-    wireDeepLinks();
     wireWidgets();
     wireInstallPrompt();
     wireControllerChange();

@@ -6,16 +6,17 @@
    - Caches /library/*.json and static assets
    ============================================================================ */
 
-const SW_VERSION = '20261206-source-refactor';
-const BASE_PATH = '/music.me';
+const SW_VERSION = '20261220-event-system';
+const BASE_PATH = new URL(self.registration.scope).pathname.replace(/\/+$/, '');
 const STATIC_CACHE = `mybeats-static-${SW_VERSION}`;
 
 const CORE_ASSETS = [
   `${BASE_PATH}/`,
   `${BASE_PATH}/index.html`,
 
-  // Glossary
+  // Foundation
   `${BASE_PATH}/source/map.js`,
+  `${BASE_PATH}/source/core/events.js`,
 
   // Core utilities
   `${BASE_PATH}/source/core/utils.js`,
@@ -26,12 +27,12 @@ const CORE_ASSETS = [
   `${BASE_PATH}/source/core/progress.js`,
 
   // Application layers
-  `${BASE_PATH}/source/jQuery.js`,
   `${BASE_PATH}/source/runtime.js`,
   `${BASE_PATH}/source/navigator.js`,
   `${BASE_PATH}/source/player.js`,
   `${BASE_PATH}/source/interactions.js`,
   `${BASE_PATH}/source/builder.js`,
+  `${BASE_PATH}/source/downloads.js`,
 
   // Route renderers
   `${BASE_PATH}/source/navigator/routes/home.js`,
@@ -42,9 +43,6 @@ const CORE_ASSETS = [
   `${BASE_PATH}/source/navigator/routes/playlists/create.js`,
   `${BASE_PATH}/source/navigator/routes/playlists/edit.js`,
   `${BASE_PATH}/source/navigator/routes/error.js`,
-
-  // Legacy renderer (still precached for existing clients)
-  `${BASE_PATH}/source/layouts.js`,
 
   // Shell + startup
   `${BASE_PATH}/source/shell.js`,
@@ -57,6 +55,8 @@ const CORE_ASSETS = [
   `${BASE_PATH}/stylings/base/icons.css`,
   `${BASE_PATH}/stylings/base/images.css`,
   `${BASE_PATH}/stylings/base/lists.css`,
+  `${BASE_PATH}/stylings/overlays/searches.css`,
+  `${BASE_PATH}/stylings/overlays/search.css`,
   `${BASE_PATH}/stylings/base/shell.css`
 ];
 

@@ -2,17 +2,152 @@
  * navigator/routes/favorites/browse.js — Favorites route
  * ---------------------------------------------------------------------------
  * Renders the favorites page and its four tabs (songs, albums, artists,
- * playlists). Tab content is loaded on demand from the music store.
+ * playlists). Content is derived synchronously from the authoritative state
+ * and the library caches; favorites that are not cached yet are hydrated on
+ * demand inside the page scope.
  *
  *   Favorites
- *     render()             Page shell with tab bar
+ *     render()             Page shell with tab bar and initial content
+ *     mount(root, scope)   Page actions, live updates, async hydration
  *     tabContent(tab)      Load + render one tab
  *     render*Cards(...)    Card markup per item type
- *     bindWhenReady()      Attach after the shell is in the DOM
  */
 class Favorites {
   constructor(ui) {
     this.ui = ui;
+    this.tabs = [
+      { key: "songs", label: "Songs" },
+      { key: "albums", label: "Albums" },
+      { key: "artists", label: "Artist" },
+      { key: "playlists", label: "Playlists" },
+    ];
+    this.requestSeq = 0;
+    this.allSongsPromise = null;
+    this.albumLookups = new Map();
+  }
+
+  // //////////////////////////////////////////////////////////////////////
+  // Tab helpers
+  // //////////////////////////////////////////////////////////////////////
+  isTab(tab) {
+    return this.tabs.some((entry) => entry.key === tab);
+  }
+
+  normalizeTab(tab) {
+    return this.isTab(tab) ? tab : "songs";
+  }
+
+  needsLoad(tab) {
+    const state = this.ui.state;
+    const store = window.MusicStore;
+    if (tab === "songs") {
+      return (state.favoriteSongs || []).some((id) => !state.getSongById(id));
+    }
+    if (tab === "artists") {
+      return (state.favoriteArtists || []).some((id) => !store?.artists?.[String(id)]);
+    }
+    if (tab === "albums") {
+      return (state.favoriteAlbums || []).some((id) => {
+        const album = store?.albumCache?.get(String(id));
+        return !album || album._discographyOnly === true;
+      });
+    }
+    return false;
+  }
+
+  // //////////////////////////////////////////////////////////////////////
+  // Loading
+  // //////////////////////////////////////////////////////////////////////
+  loadAllSongs() {
+    if (this.allSongsPromise) return this.allSongsPromise;
+    const store = window.MusicStore;
+    if (!store?.loadAllSongs) return Promise.resolve();
+    this.allSongsPromise = Promise.resolve()
+      .then(() => store.loadAllSongs())
+      .catch((error) => {
+        this.allSongsPromise = null;
+        console.warn("[favorites] could not load the library for favorite songs:", error);
+      });
+    return this.allSongsPromise;
+  }
+
+  findAlbumArtist(albumId) {
+    const store = window.MusicStore;
+    const cached = store?.albumCache?.get(String(albumId));
+    if (cached?.artistId) return Promise.resolve(cached.artistId);
+    if (this.albumLookups.has(albumId)) return this.albumLookups.get(albumId);
+
+    const lookup = (async () => {
+      const entries = store?.index || [];
+      if (!entries.length || typeof store?.loadArtist !== "function") return null;
+      const lanes = Math.min(4, entries.length);
+      const found = () => store.albumCache?.get(String(albumId))?.artistId || null;
+      const worker = async (offset) => {
+        for (let index = offset; index < entries.length; index += lanes) {
+          if (found()) return;
+          await store.loadArtist(entries[index].id).catch(() => null);
+          if (found()) return;
+        }
+      };
+      await Promise.all(Array.from({ length: lanes }, (_, offset) => worker(offset)));
+      return found();
+    })().finally(() => {
+      this.albumLookups.delete(albumId);
+    });
+
+    this.albumLookups.set(albumId, lookup);
+    return lookup;
+  }
+
+  async loadAlbumRecord(albumId) {
+    const store = window.MusicStore;
+    if (!store) return null;
+    const sid = String(albumId);
+    let cached = store.albumCache?.get(sid);
+    if (cached && !cached._discographyOnly) return cached;
+    if (!cached) {
+      const artistId = await this.findAlbumArtist(sid);
+      if (!artistId) return null;
+      cached = store.albumCache?.get(sid);
+    }
+    if (cached && cached._discographyOnly) {
+      return store.loadAlbum(cached.artistId, sid).catch(() => null);
+    }
+    return cached || null;
+  }
+
+  async loadTab(tab) {
+    const store = window.MusicStore;
+    if (!store) return;
+    const state = this.ui.state;
+
+    if (tab === "songs") {
+      await this.loadAllSongs();
+      return;
+    }
+    if (tab === "artists") {
+      const ids = state.favoriteArtists || [];
+      await Promise.all(ids.map((id) => store.loadArtist(id).catch(() => null)));
+      return;
+    }
+    if (tab === "albums") {
+      const ids = state.favoriteAlbums || [];
+      await Promise.all(ids.map((id) => this.loadAlbumRecord(id)));
+    }
+  }
+
+  /** Load missing records for a tab and return its markup. */
+  async tabContent(tab) {
+    const key = this.normalizeTab(tab);
+    if (this.needsLoad(key)) await this.loadTab(key);
+    return this.contentFor(key);
+  }
+
+  // //////////////////////////////////////////////////////////////////////
+  // Markup helpers
+  // //////////////////////////////////////////////////////////////////////
+  loadingMarkup() {
+    return '<div class="favorites-loading" style="padding: 4rem 0; text-align: center; opacity: 0.7;">Loading favorites…</div>';
   }
 
   /** Shared empty-state block for every tab. */
@@ -24,6 +159,10 @@ class Favorites {
         <p style="color: rgba(var(--textSecondary)/1);">${description}</p>
       </div>
     `;
+  }
+
+  coverSource(url) {
+    return Utils.esc(url || Config.DEFAULT_COVER);
   }
 
   /** Favorite songs, grouped by genre. */
@@ -43,24 +182,28 @@ class Favorites {
           .map(
             ([genre, genreSongs]) => `
           <section class="song-genre-group">
-            <h2 class="song-genre-title">${genre}</h2>
+            <h2 class="song-genre-title">${Utils.esc(genre)}</h2>
             <div class="song-rows">
               ${genreSongs
-                .map(
-                  (song, i) => `
-                <div class="song-row" style="--d: ${i * 30}ms">
-                  <div class="song-row-art" onclick="event.stopPropagation(); window.pagesActions.playSong('${song.id}', 'favorites')">
-                    <img src="${song.coverUrl}" loading="lazy" alt="">
-                    <div class="song-row-play">${Icons.player.play(16)}</div>
-                  </div>
+                .map((song, i) => {
+                  const songId = Utils.esc(song.id);
+                  const title = Utils.esc(song.title || "");
+                  const artist = Utils.esc(song.artist || "");
+                  const liked = this.ui.favorites.isSong(song.id);
+                  return `
+                <div class="song-row" data-song-row data-song-id="${songId}" data-play-source="favorites" tabindex="0" style="--d: ${i * 30}ms">
+                  <button type="button" class="song-row-art" data-action="play-song" data-song-id="${songId}" aria-label="Play ${title}" style="padding:0;border:0;background:transparent;">
+                    <img data-src="${this.coverSource(song.coverUrl)}" loading="lazy" alt="" class="lazy-img">
+                    <span class="song-row-play">${Icons.player.play(16)}</span>
+                  </button>
                   <div class="song-row-info">
-                    <span class="song-row-title">${song.title}</span>
-                    <span class="song-row-artist">${song.artist}</span>
+                    <span class="song-row-title">${title}</span>
+                    <span class="song-row-artist">${artist}</span>
                   </div>
-                  <button class="heart ${this.ui.favorites.isSong(song.id) ? StateClasses.FAVORITED : ""}" data-fav-song="${song.id}" onclick="event.stopPropagation();">${this.ui.likeStatus("song", this.ui.favorites.isSong(song.id), false, null)}</button>
+                  <button type="button" class="heart${liked ? ` ${StateClasses.FAVORITED}` : ""}" data-heart-type="song" data-heart-id="${songId}" aria-label="Favorite ${title}" aria-pressed="${liked}"></button>
                 </div>
-              `
-                )
+              `;
+                })
                 .join("")}
             </div>
           </section>
@@ -71,26 +214,33 @@ class Favorites {
     `;
   }
 
-  /** Album cards with play, shuffle and context-menu actions. */
+  /** Album cards with open, play, shuffle and favorite actions. */
   renderAlbumCards(albums) {
     return `
       <div class="ui-grid album-grid animate-fadeInUp">
         ${albums
-          .map(
-            (album, i) => `
-          <div class="ui-card album-card" style="--d: ${i * 40}ms" data-album-id="${album.id}">
-            <div class="imgBx" onclick="window.uiManager.navigate('artist', '${album.artistId}', '${album.id}')"><img src="${album.coverUrl}" loading="lazy" alt=""></div>
+          .map((album, i) => {
+            const albumId = Utils.esc(album.id);
+            const artistId = Utils.esc(album.artistId || "");
+            const title = Utils.esc(album.album || album.title || "");
+            const artistName = Utils.esc(album.artistName || "");
+            const liked = this.ui.favorites.isAlbum(album.id);
+            return `
+          <div class="ui-card album-card" style="--d: ${i * 40}ms" data-album-id="${albumId}" data-artist-id="${artistId}">
+            <div class="imgBx" data-action="open-album" data-artist-id="${artistId}" data-album-id="${albumId}" role="button" tabindex="0" aria-label="Open ${title}" style="cursor:pointer;">
+              <img data-src="${this.coverSource(album.coverUrl)}" loading="lazy" alt="${title}" class="lazy-img">
+            </div>
             <div class="content">
-              <div class="contentBx"><h3>${album.album}<br><span>${album.artistName}</span></h3></div>
+              <div class="contentBx"><h3>${title}<br><span>${artistName}</span></h3></div>
               <ul class="sci">
-                <li style="--i:1"><button class="icon-btn" onclick="event.stopPropagation(); window.pagesActions.playAlbum('${album.artistId}', '${album.id}')" title="Play">${Icons.player.play(18)}</button></li>
-                <li style="--i:2"><button class="icon-btn" onclick="event.stopPropagation(); window.pagesActions.shuffleAlbum('${album.artistId}', '${album.id}')" title="Shuffle Play">${Icons.player.shuffle ? Icons.player.shuffle(18) : ""}</button></li>
-                <li style="--i:3"><button class="icon-btn" onclick="event.stopPropagation(); window.uiManager.openMoreMenu(event, 'album', '${album.id}')" title="More">${Icons.general.moreHoriz(18)}</button></li>
+                <li style="--i:1"><button type="button" class="icon-btn" data-action="play-album" data-artist-id="${artistId}" data-album-id="${albumId}" title="Play" aria-label="Play ${title}">${Icons.player.play(18)}</button></li>
+                <li style="--i:2"><button type="button" class="icon-btn" data-action="shuffle-album" data-artist-id="${artistId}" data-album-id="${albumId}" title="Shuffle Play" aria-label="Shuffle ${title}">${Icons.player.shuffle(18)}</button></li>
+                <li style="--i:3"><button type="button" class="icon-btn heart${liked ? ` ${StateClasses.FAVORITED}` : ""}" data-heart-type="album" data-heart-id="${albumId}" title="Favorite" aria-label="Favorite ${title}" aria-pressed="${liked}"></button></li>
               </ul>
             </div>
           </div>
-        `
-          )
+        `;
+          })
           .join("")}
       </div>
     `;
@@ -101,16 +251,20 @@ class Favorites {
     return `
       <div class="ui-grid animate-fadeInUp">
         ${artists
-          .map(
-            (artist, i) => `
-          <div class="ui-card" data-artist-id="${artist.id}" style="--d: ${i * 40}ms" onclick="window.uiManager.navigate('artist', '${artist.id}')">
-            <div class="ui-art-wrap" style="border-radius: 50%;"><img src="${artist.imageUrl || ""}" loading="lazy" alt=""></div>
+          .map((artist, i) => {
+            const artistId = Utils.esc(artist.id);
+            const name = Utils.esc(artist.artist || artist.name || "");
+            const genre = Utils.esc(artist.genre || "Artist");
+            const imageUrl = artist.imageUrl || window.MusicStore?.portraitUrl?.(artist.portrait) || "";
+            return `
+          <div class="ui-card" data-artist-id="${artistId}" data-action="open-artist" role="button" tabindex="0" style="--d: ${i * 40}ms" aria-label="Open ${name}">
+            <div class="ui-art-wrap" style="border-radius: 50%;"><img data-src="${this.coverSource(imageUrl)}" loading="lazy" alt="${name}" class="lazy-img"></div>
             <div class="ui-info" style="justify-content: center; text-align: center;">
-              <div class="ui-text"><span class="ui-title">${artist.artist}</span><span class="ui-sub">${artist.genre || "Artist"}</span></div>
+              <div class="ui-text"><span class="ui-title">${name}</span><span class="ui-sub">${genre}</span></div>
             </div>
           </div>
-        `
-          )
+        `;
+          })
           .join("")}
       </div>
     `;
@@ -124,20 +278,27 @@ class Favorites {
       <div class="ui-grid animate-fadeInUp">
         ${playlists
           .map((playlist, i) => {
-            const covers = playlist.songs
+            const playlistId = Utils.esc(playlist.id);
+            const name = Utils.esc(playlist.name);
+            const covers = (playlist.songs || [])
               .map((id) => state.getSongById(id))
               .filter(Boolean)
               .slice(0, 4)
-              .map((song) => song.coverUrl);
-
+              .map((song) => song.coverUrl)
+              .filter(Boolean);
+            const liked = this.ui.favorites.isPlaylist(playlist.id);
             return `
-          <div class="ui-card" data-playlist-view="${Utils.esc(playlist.name)}" style="--d: ${i * 40}ms" onclick="window.uiManager.navigate('playlists'); window.uiManager.playlistsPage.viewPlaylist('${Utils.esc(playlist.name)}')">
+          <div class="ui-card" data-playlist-id="${playlistId}" data-action="open-playlist" role="button" tabindex="0" aria-label="Open ${name}" style="--d: ${i * 40}ms">
             <div class="ui-art-wrap mosaic-wrap">
-              ${covers.length ? covers.map((cover) => `<img src="${cover}" alt="">`).join("") : `<div class="mosaic-empty">${Icons.general.playlist(32)}</div>`}
-              <button class="ui-play-btn" data-playlist-play="${playlist.id}" onclick="event.stopPropagation();">${Icons.player.play(18)}</button>
+              ${covers.length
+                ? covers.map((cover) => `<img data-src="${Utils.esc(cover)}" alt="" loading="lazy" class="lazy-img">`).join("")
+                : `<div class="mosaic-empty">${Icons.general.playlist(32)}</div>`}
+              <button type="button" class="ui-play-btn" data-action="play-playlist" data-playlist-id="${playlistId}" aria-label="Play ${name}" title="Play">${Icons.player.play(18)}</button>
+              <button type="button" class="ui-play-btn" data-action="shuffle-playlist" data-playlist-id="${playlistId}" aria-label="Shuffle ${name}" title="Shuffle" style="left:auto;right:0.75rem;">${Icons.player.shuffle(16)}</button>
             </div>
             <div class="ui-info">
-              <div class="ui-text"><span class="ui-title">${Utils.esc(playlist.name)}</span><span class="ui-sub">${playlist.songs.length} songs</span></div>
+              <div class="ui-text"><span class="ui-title">${name}</span><span class="ui-sub">${(playlist.songs || []).length} songs</span></div>
+              <button type="button" class="heart${liked ? ` ${StateClasses.FAVORITED}` : ""}" data-heart-type="playlist" data-heart-id="${playlistId}" aria-label="Favorite ${name}" aria-pressed="${liked}"></button>
             </div>
           </div>
         `;
@@ -147,100 +308,135 @@ class Favorites {
     `;
   }
 
-  /** Page shell; the active tab's content is injected asynchronously. */
-  render() {
+  /** Resolve the markup for a tab from current state and caches. */
+  contentFor(tab) {
+    const key = this.normalizeTab(tab);
     const state = this.ui.state;
 
-    const tabs = [
-      { key: "songs", label: "Songs" },
-      { key: "albums", label: "Albums" },
-      { key: "artists", label: "Artist" },
-      { key: "playlists", label: "Playlists" },
-    ];
+    if (key === "songs") {
+      const ids = state.favoriteSongs || [];
+      if (!ids.length) {
+        return this.emptyState("<i class='fad fa-hearts'></i>", "No favorite songs yet", "Tap the heart on any track to save it.");
+      }
+      const songs = ids.map((id) => state.getSongById(id)).filter(Boolean);
+      if (!songs.length) {
+        return this.emptyState("<i class='fad fa-hearts'></i>", "No favorite songs available", "Your saved songs could not be loaded right now.");
+      }
+      return this.renderSongCards(songs);
+    }
 
-    this.bindWhenReady();
+    if (key === "artists") {
+      const ids = state.favoriteArtists || [];
+      if (!ids.length) {
+        return this.emptyState("🎤", "No favorite artists yet", "Save the artists you love most.");
+      }
+      const artists = ids.map((id) => state.getArtistById(id)).filter(Boolean);
+      if (!artists.length) {
+        return this.emptyState("🎤", "No favorite artists available", "Your saved artists could not be loaded right now.");
+      }
+      return this.renderArtistCards(artists);
+    }
+
+    if (key === "albums") {
+      const ids = state.favoriteAlbums || [];
+      if (!ids.length) {
+        return this.emptyState("💿", "No favorite albums yet", "Mark standout albums to keep them close.");
+      }
+      const albums = ids.map((id) => state.getAlbumById(id)).filter(Boolean);
+      if (!albums.length) {
+        return this.emptyState("💿", "No favorite albums available", "Your saved albums could not be loaded right now.");
+      }
+      return this.renderAlbumCards(albums);
+    }
+
+    if (key === "playlists") {
+      const playlists = state.playlists || [];
+      return playlists.length
+        ? this.renderPlaylistCards(playlists)
+        : this.emptyState("📚", "No playlists yet", "Create a playlist to curate your mood.");
+    }
+
+    return "";
+  }
+
+  // //////////////////////////////////////////////////////////////////////
+  // Page lifecycle
+  // //////////////////////////////////////////////////////////////////////
+  /** Page shell; includes the active tab immediately when data is cached. */
+  render() {
+    const state = this.ui.state;
+    const tab = this.normalizeTab(state.favoritesTab);
+    const initial = this.needsLoad(tab) ? this.loadingMarkup() : this.contentFor(tab);
 
     return `
       <div data-page="favorites" class="page animate-fadeInUp">
         <header class="pageHeader">
           <h1 class="pageTitle">Favorites</h1>
-          <nav class="tabs">${tabs
-            .map(
-              ({ key, label }) =>
-                `<button class="tab-btn ${key === state.favoritesTab ? StateClasses.ACTIVE : ""}" data-tab="${key}" onclick="window.uiManager.refreshFavoritesContent('${key}')">${label}</button>`
-            )
+          <nav class="tabs" role="tablist" aria-label="Favorites">${this.tabs
+            .map(({ key, label }) => {
+              const active = key === tab;
+              return `<button type="button" class="tab-btn${active ? ` ${StateClasses.ACTIVE}` : ""}" data-tab="${key}" data-action="favorites-tab" role="tab" aria-selected="${active}" aria-controls="favorites-content">${label}</button>`;
+            })
             .join("")}</nav>
         </header>
-        <div id="favorites-content"><div style="padding: 4rem 0; text-align: center; opacity: 0.7;">Loading favorites…</div></div>
+        <div id="favorites-content" role="tabpanel">${initial}</div>
       </div>
     `;
   }
 
-  /** Wait for the shell, then fill the active tab and bind its controls. */
-  async bindWhenReady(attempts = 0) {
-    const root = document.querySelector('[data-page="favorites"]');
-    if (!root) {
-      if (attempts < 60) setTimeout(() => this.bindWhenReady(attempts + 1), 50);
-      return;
-    }
-    const container = root.querySelector("#favorites-content");
-    if (!container) return;
-    container.innerHTML = await this.tabContent(this.ui.state.favoritesTab);
-    this.ui.contentEvents.attachContentEvents();
-  }
-
-  /** Load and render the requested favorites tab. */
-  async tabContent(tab) {
+  /** Wire page actions, live updates and async hydration for this visit. */
+  mount(root, scope) {
     const state = this.ui.state;
+    const page = root?.matches?.('[data-page="favorites"]')
+      ? root
+      : root?.querySelector?.('[data-page="favorites"]');
+    if (!page) return;
 
-    if (tab === "songs") {
-      const ids = state.favoriteSongs;
-      if (!ids.length) return this.emptyState("<i class='fad fa-hearts'></i>", "No favorite songs yet", "Tap the heart on any track to save it.");
-      const toLoad = new Set();
-      for (const id of ids) {
-        const song = state.getSongById(id);
-        if (!song) continue;
-        if (song.artistId && song.albumId) toLoad.add(`${song.artistId}/${song.albumId}`);
+    Actions.register(scope, {
+      "favorites-tab": (event, element) => {
+        const next = element?.dataset?.tab;
+        if (!this.isTab(next)) return;
+        if (next === this.normalizeTab(state.favoritesTab)) return;
+        state.favoritesTab = next;
+        this.ui.navigate("favorites", { tab: next });
+      },
+    });
+
+    const container = page.querySelector("#favorites-content");
+    if (!container) return;
+
+    const load = async (showLoading = false) => {
+      const seq = ++this.requestSeq;
+      const currentTab = this.normalizeTab(state.favoritesTab);
+      if (showLoading) container.innerHTML = this.loadingMarkup();
+      const html = await this.tabContent(currentTab);
+      if (!scope.active || seq !== this.requestSeq || !container.isConnected) return;
+      if (this.normalizeTab(state.favoritesTab) !== currentTab) return;
+      container.innerHTML = html;
+      window.heartManager?.refresh(container);
+    };
+
+    const activeTab = this.normalizeTab(state.favoritesTab);
+    if (this.needsLoad(activeTab)) load(true);
+    else window.heartManager?.refresh(container);
+
+    scope.on(Events.FAVORITE_CHANGE, (event) => {
+      const type = event.detail?.type;
+      if (type && type !== "all") {
+        const tabType = {
+          songs: "song",
+          albums: "album",
+          artists: "artist",
+          playlists: "playlist",
+        }[this.normalizeTab(state.favoritesTab)];
+        if (tabType !== type) return;
       }
-      const missing = ids.filter((id) => !state.getSongById(id));
-      const hints = (window.MusicStore?.index || []);
-      if (missing.length) {
-        await Promise.all(
-          hints.map((entry) => window.MusicStore.loadArtist(entry.id).catch(() => null))
-        );
-      }
-      const songs = ids.map((id) => state.getSongById(id)).filter(Boolean);
-      return this.renderSongCards(songs);
-    }
+      load(false);
+    });
 
-    if (tab === "artists") {
-      const ids = state.favoriteArtists;
-      if (!ids.length) return this.emptyState("🎤", "No favorite artists yet", "Save the artists you love most.");
-      await Promise.all(ids.map((id) => window.MusicStore.loadArtist(id).catch(() => null)));
-      const artists = ids.map((id) => state.getArtistById(id)).filter(Boolean);
-      return this.renderArtistCards(artists);
-    }
-
-    if (tab === "albums") {
-      const ids = state.favoriteAlbums;
-      if (!ids.length) return this.emptyState("💿", "No favorite albums yet", "Mark standout albums to keep them close.");
-      const albumCache = window.MusicStore.albumCache;
-      for (const id of ids) {
-        const cached = albumCache.get(String(id));
-        if (cached && cached._discographyOnly) {
-          await window.MusicStore.loadAlbum(cached.artistId, id).catch(() => null);
-        }
-      }
-      const albums = ids.map((id) => state.getAlbumById(id)).filter(Boolean);
-      return this.renderAlbumCards(albums);
-    }
-
-    if (tab === "playlists") {
-      return state.playlists.length
-        ? this.renderPlaylistCards(state.playlists)
-        : this.emptyState("📚", "No playlists yet", "Create a playlist to curate your mood.");
-    }
-
-    return "";
+    scope.on(Events.PLAYLIST_CHANGE, () => {
+      if (this.normalizeTab(state.favoritesTab) !== "playlists") return;
+      load(false);
+    });
   }
 }

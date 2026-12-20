@@ -56,8 +56,6 @@ class ColorExtractor {
     root.style.setProperty("--player-glow", this.toRgba(colors.accent, 0.25));
     root.style.setProperty("--player-glow-strong", this.toRgba(colors.accent, 0.5));
     root.style.setProperty("--player-tint", this.mixBlack(colors.primary, 0.65));
-
-    window.dispatchEvent(new CustomEvent(Events.THEME_CHANGED, { detail: { ...colors } }));
   }
 
   loadImage(url) {

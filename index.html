@@ -531,8 +531,6 @@ pre {
 </style>
   
 
-<link rel="preload" href="./dev/fonts/regularText.ttf" as="font" type="font/ttf" crossorigin />
-<link rel="preload" href="./dev/fonts/semiBoldHeadings.ttf" as="font" type="font/ttf" crossorigin />
 
 <link rel="stylesheet" href="./stylings/base/fonts.css" />
 <link rel="stylesheet" href="./stylings/base/themes.css" />
@@ -550,6 +548,7 @@ pre {
 <link rel="stylesheet" href="./stylings/overlays/popOvers.css" />
 <link rel="stylesheet" href="./stylings/overlays/dialogs.css" />
 <link rel="stylesheet" href="./stylings/overlays/searches.css" />
+<link rel="stylesheet" href="./stylings/overlays/search.css" />
 <link rel="stylesheet" href="./stylings/overlays/toolTips.css" />
 <link rel="stylesheet" href="./stylings/overlays/toasts.css" />
 
@@ -565,7 +564,6 @@ pre {
 <link rel="stylesheet" href="./stylings/overlays/all.css?v=1.1.2" />
 
 <link rel="stylesheet" href="./stylings/animate/loaders.css" />
-<link rel="stylesheet" href="./stylings/ytSaver.css" />
 <link rel="stylesheet" href="./stylings/base/shell.css?v=1.0.0" />
 
 <link rel="stylesheet" href="https://rsms.me/inter/inter.css" />
@@ -792,8 +790,8 @@ pre {
 
           const s = document.createElement('script');
           s.src = './source/boot.js';
-          s.onerror = () => console.error('[bootstrap] boot.js failed to load');
-          s.onload = () => console.log('[bootstrap] boot.js loaded');
+          s.addEventListener('error', () => console.error('[bootstrap] boot.js failed to load'), { once: true });
+          s.addEventListener('load', () => console.log('[bootstrap] boot.js loaded'), { once: true });
           document.body.appendChild(s);
         } catch (e) {
           console.error('[bootstrap] failed:', e);
@@ -805,9 +803,9 @@ pre {
       })();
     </script>
 
-    <!-- Glossary: must load before every other source script. -->
-    <script src="./source/jQuery.js"></script>
+    <!-- Foundation: map constants, then the event architecture. -->
     <script src="./source/map.js"></script>
+    <script src="./source/core/events.js"></script>
 
     <!-- Core utilities -->
     <script src="./source/core/utils.js"></script>
@@ -823,6 +821,7 @@ pre {
     <script src="./source/player.js"></script>
     <script src="./source/interactions.js"></script>
     <script src="./source/builder.js"></script>
+    <script src="./source/downloads.js"></script>
 
     <!-- Route renderers -->
     <script src="./source/navigator/routes/home.js"></script>

@@ -98,8 +98,12 @@ class Prefs {
     return Object.entries(Prefs.THEMES).map(([key, config]) => ({ key, ...config }));
   }
 
-  /** Apply a theme to the document and optionally persist the choice. */
-  static applyTheme(name, { persist = true } = {}) {
+  /**
+   * Apply a theme to the document, persist it unless `persist` is false and
+   * emit `themechange` exactly once. Remote (cross-tab) applications set
+   * `remote: true` so the event is not broadcast again.
+   */
+  static applyTheme(name, { persist = true, remote = false } = {}) {
     if (!Prefs.isValidTheme(name)) name = Prefs.DEFAULT_THEME;
     const config = Prefs.THEMES[name];
 
@@ -115,12 +119,13 @@ class Prefs {
       else Prefs.set("lastLightTheme", name);
       try {
         localStorage.setItem("theme", config.dark ? "dark" : "light");
-      } catch {}
+      } catch {
+        /* storage unavailable */
+      }
     }
 
-    window.dispatchEvent(
-      new CustomEvent(Events.THEME_CHANGED, { detail: { theme: name, dark: config.dark } })
-    );
+    AppEvents.emit(Events.THEME_CHANGE, { theme: name, dark: config.dark, remote });
+    return { theme: name, dark: config.dark };
   }
 
   /** The next theme to use when the theme toggle is pressed. */
@@ -141,12 +146,22 @@ class Prefs {
       : Prefs.DEFAULT_THEME;
   }
 
-  /** Apply the stored theme and accent on startup. */
+  /**
+   * Apply the stored theme and accent on startup. When no theme preference
+   * has been saved yet, a previously persisted inline `theme` key is honoured.
+   */
   static init() {
     const savedTheme = Prefs.get("theme", null);
-    const theme = Prefs.isValidTheme(savedTheme) ? savedTheme : Prefs.DEFAULT_THEME;
-    document.documentElement.setAttribute("data-theme", theme);
-    Prefs.set("theme", theme);
+    let theme = Prefs.isValidTheme(savedTheme) ? savedTheme : null;
+    if (!theme) {
+      try {
+        const inline = localStorage.getItem("theme");
+        theme = Prefs.isValidTheme(inline) ? inline : Prefs.DEFAULT_THEME;
+      } catch {
+        theme = Prefs.DEFAULT_THEME;
+      }
+    }
+    Prefs.applyTheme(theme, { persist: true });
 
     const savedAccent = Prefs.get("accent", "coral");
     document.documentElement.setAttribute("data-accent", savedAccent);

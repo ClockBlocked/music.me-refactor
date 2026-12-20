@@ -1,20 +1,13 @@
 /**
  * navigator/routes/error.js — Not-found page
  * ---------------------------------------------------------------------------
- * Rendered by AppNavigator when a route cannot be resolved.
+ * Static 404 screen with delegated actions back to Home or history.
  */
-
-// /////////////////////////////////////////////////
-// Error 404 page
-// /////////////////////////////////////////////////
-
-/** Static 404 screen with links back to Home or the previous page. */
 class Error404 {
   constructor(ui) {
     this.ui = ui;
   }
 
-  /** @returns {string} The 404 page markup. */
   render() {
     return `
       <div data-page="404" class="page animate-fadeInUp">
@@ -23,12 +16,11 @@ class Error404 {
           <h1 class="title">Page Not Found</h1>
           <p class="desc">The page you're looking for doesn't exist or may have been moved.</p>
           <div class="actions">
-            <button onclick="window.pagesActions.goHome()" class="home">🏠 Take me Home</button>
-            <button onclick="window.history.back()" class="back">↩ Go Back</button>
+            <button type="button" data-action="go-home" class="home">🏠 Take me Home</button>
+            <button type="button" data-action="go-back" class="back">↩ Go Back</button>
           </div>
           <div class="note"><p>Error 404 - The requested resource could not be found.</p></div>
         </div>
-      </div>
-    `;
+      </div>`;
   }
 }

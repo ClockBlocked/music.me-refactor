@@ -1,20 +1,12 @@
 /**
  * navigator/routes/library/default.js — Library route
  * ---------------------------------------------------------------------------
- * The browse page: overview, songs, albums, artists, playlists and genres,
- * with search, filters, sorting and grid/list modes.
- *
- *   Library
- *     Data builders     allSongs / allAlbums / allArtists / allGenres
- *     Helpers           minutes / esc / pipeline
- *     Card factories    albumCard / artistCard / playlistCard / songRow …
- *     Content           contentFor / countFor / viewMeta / sortLabel
- *     Render + binding  render / refreshContent / hydrate / bindEvents
+ * Browse page controller for the library: overview, songs, albums, artists,
+ * playlists and genres, with in-library search, filters, sorting and display
+ * modes. All listeners, observers and timers live in the page scope created
+ * by UIManager and are disposed automatically when the page is replaced.
  */
-/**
- * Browse-page controller. Owns the current view, filter, sort, search query and
- * display mode, builds the page shell, and re-renders content in place.
- */
+
 class Library {
   constructor(ui) {
     this.ui = ui;
@@ -23,32 +15,40 @@ class Library {
     this.sort = "recent";
     this.mode = "grid";
     this.query = "";
+
     this._loadedAll = false;
     this._loadingPromise = null;
+    this._warnedLoadFailure = false;
+
+    this.root = null;
+    this.scope = null;
+    this.mountToken = 0;
+    this.menu = null;
+    this.menuScope = null;
+    this.menuAnchor = null;
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Data builders
-  // ----------------------------------------------
-  /** Every song currently held in the shared song cache. */
+  // //////////////////////////////////////////////////////////////////////
   allSongs(state) {
     if (!window.MusicStore) return [];
+    if (state && typeof state.getAllSongs === "function") return state.getAllSongs();
     return Array.from(window.MusicStore.songCache.values());
   }
 
-  /** Albums from the cache, enriched with durations and play counts. */
   allAlbums(state) {
     if (!window.MusicStore) return [];
     const albums = [];
     for (const album of window.MusicStore.albumCache.values()) {
       if (album._discographyOnly) continue;
-      const totalSeconds = (album.songs || []).reduce((sum, song) => {
+      const songs = album.songs || [];
+      const totalSeconds = songs.reduce((sum, song) => {
         const parts = String(song.duration || "0:0").split(":");
         return sum + (parseInt(parts[0], 10) || 0) * 60 + (parseInt(parts[1], 10) || 0);
       }, 0);
-
-      const plays = (album.songs || []).reduce(
-        (sum, song) => sum + (state.getPlayCount ? state.getPlayCount(song.id) : 0),
+      const plays = songs.reduce(
+        (sum, song) => sum + (state?.getPlayCount ? state.getPlayCount(song.id) : 0),
         0
       );
 
@@ -58,10 +58,10 @@ class Library {
         albumId: album.id,
         albumName: album.album,
         coverUrl: album.coverUrl,
-        genre: (state.getArtistById?.(album.artistId)?.genre) || "",
+        genre: state?.getArtistById?.(album.artistId)?.genre || "",
         year: album.year || "",
-        songs: album.songs || [],
-        songCount: (album.songs || []).length,
+        songs,
+        songCount: songs.length,
         totalSeconds,
         plays,
       });
@@ -69,7 +69,6 @@ class Library {
     return albums;
   }
 
-  /** Artist records, enriched with album/song totals and play counts. */
   allArtists(state) {
     if (!window.MusicStore) return [];
     const index = window.MusicStore.index || [];
@@ -77,50 +76,54 @@ class Library {
       const full = window.MusicStore.artists[String(entry.id)];
       const albumCount = (full?.albums && full.albums.length) || entry.albumCount || 0;
       let songCount = 0;
+      let plays = 0;
       if (full?.albums) {
-        songCount = full.albums.reduce((n, a) => n + (a.songCount || 0), 0);
+        for (const summary of full.albums) {
+          songCount += summary.songCount || 0;
+          const album = window.MusicStore.albumCache.get(String(summary.id));
+          if (!album || album._discographyOnly) continue;
+          for (const song of album.songs || []) {
+            plays += state?.getPlayCount ? state.getPlayCount(song.id) : 0;
+          }
+        }
       }
       return {
         id: entry.id,
         name: entry.artist,
-        imageUrl: full?.imageUrl || window.MusicStore.portraitUrl(full?.portrait) || "",
+        imageUrl:
+          full?.imageUrl ||
+          (typeof window.MusicStore.portraitUrl === "function"
+            ? window.MusicStore.portraitUrl(full?.portrait)
+            : "") ||
+          "",
         genre: entry.genre || "",
         albumCount,
         songCount,
-        plays: full?.albums
-          ? full.albums.reduce((sum, a) => {
-              const album = window.MusicStore.albumCache.get(String(a.id));
-              if (!album || album._discographyOnly) return sum;
-              return sum + (album.songs || []).reduce(
-                (m, song) => m + (state.getPlayCount ? state.getPlayCount(song.id) : 0),
-                0
-              );
-            }, 0)
-          : 0,
+        plays,
       };
     });
   }
 
-  /** Genres derived from loaded songs, most common first. */
   allGenres(state) {
     const map = new Map();
-    this.allSongs(state).forEach((song) => {
-      if (!song.genre) return;
+    for (const song of this.allSongs(state)) {
+      if (!song.genre) continue;
       map.set(song.genre, (map.get(song.genre) || 0) + 1);
-    });
-    return [...map.entries()]
+    }
+    return Array.from(map.entries())
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count);
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Helpers
-  // ----------------------------------------------
-  /** Human-readable duration for a collection (e.g. `1 hr 12 min`). */
+  // //////////////////////////////////////////////////////////////////////
   minutes(totalSeconds) {
     if (!totalSeconds) return "";
-    const m = Math.round(totalSeconds / 60);
-    return m >= 60 ? `${Math.floor(m / 60)} hr ${m % 60} min` : `${m} min`;
+    const minutes = Math.round(totalSeconds / 60);
+    return minutes >= 60
+      ? `${Math.floor(minutes / 60)} hr ${minutes % 60} min`
+      : `${minutes} min`;
   }
 
   esc(text) {
@@ -134,28 +137,38 @@ class Library {
 
     if (filter.type !== "all" && filter.value != null) {
       out = out.filter((item) => {
-        if (filter.type === "artist") return String(item.artistId ?? item.id) === String(filter.value);
-        if (filter.type === "genre") return (item.genre || "").toLowerCase() === String(filter.value).toLowerCase();
+        if (filter.type === "artist") {
+          return String(item.artistId ?? item.id) === String(filter.value);
+        }
+        if (filter.type === "genre") {
+          return String(item.genre || "").toLowerCase() === String(filter.value).toLowerCase();
+        }
         if (filter.type === "year") return String(item.year || "") === String(filter.value);
-        if (filter.type === "decade") return item.year && Math.floor(Number(item.year) / 10) * 10 === Number(filter.value);
+        if (filter.type === "decade") {
+          return item.year && Math.floor(Number(item.year) / 10) * 10 === Number(filter.value);
+        }
         return true;
       });
     }
 
-    if (this.query.trim()) {
-      const q = this.query.trim().toLowerCase();
+    const query = this.query.trim().toLowerCase();
+    if (query) {
       out = out.filter((item) =>
         [item.title, item.albumName, item.name, item.album, item.artist, item.artistName, item.genre]
           .filter(Boolean)
-          .some((text) => String(text).toLowerCase().includes(q))
+          .some((text) => String(text).toLowerCase().includes(query))
       );
     }
 
     const by = {
       title: (a, b) =>
-        String(a.title ?? a.albumName ?? a.name ?? "").localeCompare(String(b.title ?? b.albumName ?? b.name ?? "")),
+        String(a.title ?? a.albumName ?? a.name ?? "").localeCompare(
+          String(b.title ?? b.albumName ?? b.name ?? "")
+        ),
       artist: (a, b) =>
-        String(a.artist ?? a.artistName ?? a.name ?? "").localeCompare(String(b.artist ?? b.artistName ?? b.name ?? "")),
+        String(a.artist ?? a.artistName ?? a.name ?? "").localeCompare(
+          String(b.artist ?? b.artistName ?? b.name ?? "")
+        ),
       yearDesc: (a, b) => (Number(b.year) || 0) - (Number(a.year) || 0),
       yearAsc: (a, b) => (Number(a.year) || 0) - (Number(b.year) || 0),
       mostPlayed: (a, b) => (b.plays || 0) - (a.plays || 0),
@@ -165,14 +178,17 @@ class Library {
     return out;
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Card factories
-  // ----------------------------------------------
-  /** Grid card for an album. */
-  albumCard(album) {
-    const isFav = this.ui.favorites.isAlbum(album.albumId);
-    const playData = this.esc(JSON.stringify({ artistId: album.artistId, albumId: album.albumId }));
+  // //////////////////////////////////////////////////////////////////////
+  albumActions(album) {
+    const artistId = this.esc(album.artistId);
+    const albumId = this.esc(album.albumId);
+    return { artistId, albumId };
+  }
 
+  albumCard(album) {
+    const { artistId, albumId } = this.albumActions(album);
     const meta = [
       `${album.songCount} song${album.songCount === 1 ? "" : "s"}`,
       this.minutes(album.totalSeconds),
@@ -182,18 +198,18 @@ class Library {
       .join(" • ");
 
     return `
-      <article class="albumCard" data-artist-id="${this.esc(album.artistId)}" data-album-id="${this.esc(album.albumId)}" tabindex="0" aria-label="${this.esc(album.albumName)}">
+      <article class="albumCard" data-artist-id="${artistId}" data-album-id="${albumId}" aria-label="${this.esc(album.albumName)}">
         <div class="albumArtwork">
-          <img src="${this.esc(album.coverUrl || "")}" alt="${this.esc(album.albumName)}" loading="lazy">
-          <button class="albumPlay" type="button" aria-label="Play ${this.esc(album.albumName)}" data-play-album='${playData}'>${Icons.player.play(16)}</button>
+          <img data-src="${this.esc(album.coverUrl || "")}" alt="${this.esc(album.albumName)}" class="lazy-img" decoding="async">
+          <button class="albumPlay" type="button" aria-label="Play ${this.esc(album.albumName)}" data-action="play-album" data-artist-id="${artistId}" data-album-id="${albumId}">${Icons.player.play(16)}</button>
           <div class="albumHover">
             <div class="albumHoverTop">${album.year ? `<span class="albumBadge">${this.esc(album.year)}</span>` : ""}${album.genre ? `<span class="albumBadge albumBadgeGenre">${this.esc(album.genre)}</span>` : ""}</div>
             <div class="albumHoverBody"><h3 class="albumHoverTitle">${this.esc(album.albumName)}</h3><p class="albumHoverArtist">${this.esc(album.artistName)}</p><p class="albumHoverMeta">${meta}</p></div>
             <div class="albumHoverActions">
-              <button type="button" class="albumHoverPlay" data-play-album='${playData}'>${Icons.player.play(13)} Play</button>
-              <button type="button" class="albumHoverBtn${isFav ? " favorited" : ""}" aria-label="Favorite album" title="${isFav ? "Remove from favorites" : "Add to favorites"}" data-action="toggle-favorite-album" data-album-id="${this.esc(album.albumId)}"><i class="fa-solid fa-heart ${isFav ? "liked-icon" : "not-liked-icon"}"></i></button>
-              <button type="button" class="albumHoverBtn" aria-label="Add to queue" title="Add to queue" data-action="add-album-to-queue" data-album-id="${this.esc(album.albumId)}">${Icons.general.plus(16)}</button>
-              <button type="button" class="albumHoverBtn" aria-label="More options" title="More options" data-album-more data-artist-id="${this.esc(album.artistId)}" data-album-id="${this.esc(album.albumId)}">${Icons.general.moreVert(16)}</button>
+              <button type="button" class="albumHoverPlay" data-action="play-album" data-artist-id="${artistId}" data-album-id="${albumId}">${Icons.player.play(13)} Play</button>
+              <button type="button" class="albumHoverBtn heart" data-heart-type="album" data-heart-id="${albumId}" aria-label="Favorite album"></button>
+              <button type="button" class="albumHoverBtn" aria-label="Add to queue" data-action="add-album-to-queue" data-artist-id="${artistId}" data-album-id="${albumId}">${Icons.general.plus(16)}</button>
+              <button type="button" class="albumHoverBtn" aria-label="More options" data-action="library-album-menu" data-artist-id="${artistId}" data-album-id="${albumId}">${Icons.general.moreVert(16)}</button>
             </div>
           </div>
         </div>
@@ -202,29 +218,29 @@ class Library {
   }
 
   albumRow(album) {
+    const { artistId, albumId } = this.albumActions(album);
     return `
-      <div class="rowItem" data-artist-id="${this.esc(album.artistId)}" data-album-id="${this.esc(album.albumId)}">
-        <div class="rowArtwork"><img src="${this.esc(album.coverUrl || "")}" alt="" loading="lazy"></div>
+      <div class="rowItem" role="button" tabindex="0" data-artist-id="${artistId}" data-album-id="${albumId}">
+        <div class="rowArtwork"><img data-src="${this.esc(album.coverUrl || "")}" alt="" class="lazy-img" decoding="async"></div>
         <span class="rowPrimary">${this.esc(album.albumName)}</span>
         <span class="rowSecondary">${this.esc(album.artistName)}</span>
         <span class="rowMeta">${album.year ? this.esc(album.year) + " • " : ""}${album.songCount} songs</span>
         <div class="rowActions">
-          <button type="button" class="tableAction" aria-label="Play" data-play-album='${this.esc(JSON.stringify({ artistId: album.artistId, albumId: album.albumId }))}'>${Icons.player.play(14)}</button>
-          <button type="button" class="tableAction" aria-label="More options" data-album-more data-artist-id="${this.esc(album.artistId)}" data-album-id="${this.esc(album.albumId)}">${Icons.general.moreVert(16)}</button>
+          <button type="button" class="tableAction" aria-label="Play ${this.esc(album.albumName)}" data-action="play-album" data-artist-id="${artistId}" data-album-id="${albumId}">${Icons.player.play(14)}</button>
+          <button type="button" class="tableAction" aria-label="More options" data-action="library-album-menu" data-artist-id="${artistId}" data-album-id="${albumId}">${Icons.general.moreVert(16)}</button>
         </div>
       </div>
     `;
   }
 
-  /** Grid card for an artist. */
   artistCard(artist) {
     return `
       <article class="artistCard" data-artist-id="${this.esc(artist.id)}">
-        <div class="artistPortrait"><img src="${this.esc(artist.imageUrl || "")}" alt="${this.esc(artist.name)}" loading="lazy"></div>
+        <div class="artistPortrait"><img data-src="${this.esc(artist.imageUrl || "")}" alt="${this.esc(artist.name)}" class="lazy-img" decoding="async"></div>
         <div class="artistInfo">
           <span class="artistName">${this.esc(artist.name)}</span>
           <p class="artistDetails">${artist.albumCount} album${artist.albumCount === 1 ? "" : "s"} • ${artist.songCount} song${artist.songCount === 1 ? "" : "s"}</p>
-          <div class="artistActions"><button type="button" class="artistButton primary" data-artist-open="${this.esc(artist.id)}">View Artist</button><button type="button" class="artistButton" data-artist-play="${this.esc(artist.id)}">Play</button></div>
+          <div class="artistActions"><button type="button" class="artistButton primary" data-action="open-artist" data-artist-id="${this.esc(artist.id)}">View Artist</button><button type="button" class="artistButton" data-action="play-artist" data-artist-id="${this.esc(artist.id)}">Play</button></div>
         </div>
       </article>
     `;
@@ -232,40 +248,36 @@ class Library {
 
   artistRow(artist) {
     return `
-      <div class="rowItem" data-artist-id="${this.esc(artist.id)}">
-        <div class="rowArtwork round"><img src="${this.esc(artist.imageUrl || "")}" alt="" loading="lazy"></div>
+      <div class="rowItem" role="button" tabindex="0" data-artist-id="${this.esc(artist.id)}">
+        <div class="rowArtwork round"><img data-src="${this.esc(artist.imageUrl || "")}" alt="" class="lazy-img" decoding="async"></div>
         <span class="rowPrimary">${this.esc(artist.name)}</span>
         <span class="rowSecondary">${this.esc(artist.genre || "Artist")}</span>
         <span class="rowMeta">${artist.albumCount} albums • ${artist.songCount} songs</span>
         <div class="rowActions">
-          <button type="button" class="tableAction" aria-label="Play artist" data-artist-play="${this.esc(artist.id)}">${Icons.player.play(14)}</button>
-          <button type="button" class="tableAction" aria-label="View artist" data-artist-open="${this.esc(artist.id)}">${Icons.general.arrowRight(14)}</button>
+          <button type="button" class="tableAction" aria-label="Play artist" data-action="play-artist" data-artist-id="${this.esc(artist.id)}">${Icons.player.play(14)}</button>
+          <button type="button" class="tableAction" aria-label="View artist" data-action="open-artist" data-artist-id="${this.esc(artist.id)}">${Icons.general.arrowRight(14)}</button>
         </div>
       </div>
     `;
   }
 
-  /** Grid card for a playlist, with a four-cover mosaic. */
   playlistCard(playlist, state) {
     const covers = playlist.songs
       .map((id) => state.getSongById(id))
       .filter(Boolean)
       .map((song) => song.coverUrl)
       .filter(Boolean);
-
     while (covers.length < 4 && covers.length) {
       covers.push(covers[covers.length % Math.max(covers.length, 1)] || "");
     }
 
-    const isPlFav = this.ui?.favorites?.isPlaylist?.(playlist.id) || false;
-
     return `
-      <article class="playlistCard" data-playlist-id="${this.esc(playlist.id)}">
-        <button type="button" class="heart playlistCardHeart${isPlFav ? " favorited is-favorite" : ""}" data-heart-playlist="${this.esc(playlist.id)}" aria-label="Favorite playlist"></button>
+      <article class="playlistCard" role="button" tabindex="0" data-playlist-id="${this.esc(playlist.id)}">
+        <button type="button" class="heart playlistCardHeart" data-heart-type="playlist" data-heart-id="${this.esc(playlist.id)}" aria-label="Favorite playlist"></button>
         <div class="playlistMosaic">${
           covers
             .slice(0, 4)
-            .map((cover) => `<img src="${this.esc(cover)}" alt="" loading="lazy">`)
+            .map((cover) => `<img data-src="${this.esc(cover)}" alt="" class="lazy-img" decoding="async">`)
             .join("") || `<div class="playlistMosaicEmpty">${Icons.general.playlist(28)}</div>`
         }</div>
         <div class="playlistInformation">
@@ -279,19 +291,17 @@ class Library {
   }
 
   genreCard(genre) {
-    return `<article class="genreCard" data-genre="${this.esc(genre.name)}"><h3 class="genreName">${this.esc(genre.name)}</h3><p class="genreCount">${genre.count} song${genre.count === 1 ? "" : "s"}</p></article>`;
+    return `<article class="genreCard" role="button" tabindex="0" data-genre="${this.esc(genre.name)}"><h3 class="genreName">${this.esc(genre.name)}</h3><p class="genreCount">${genre.count} song${genre.count === 1 ? "" : "s"}</p></article>`;
   }
 
-  /** Table row for a song. */
-  songRow(song, index, queue) {
-    const isFav = this.ui.favorites.isSong(song.id);
-
+  songRow(song, index) {
+    const context = this.esc(JSON.stringify({ artistId: song.artistId, albumId: song.albumId }));
     return `
-      <tr data-song-id="${this.esc(song.id)}" data-artist-id="${this.esc(song.artistId)}" data-album-id="${this.esc(song.albumId)}" data-context='${this.esc(JSON.stringify({ artistId: song.artistId, albumId: song.albumId }))}'>
+      <tr data-song-row data-song-id="${this.esc(song.id)}" tabindex="0" data-artist-id="${this.esc(song.artistId)}" data-album-id="${this.esc(song.albumId)}" data-context='${context}'>
         <td class="tableNum">${index + 1}</td>
         <td>
           <div class="tableSong">
-            <div class="tableArtwork"><img src="${this.esc(song.coverUrl || "")}" alt="" loading="lazy"></div>
+            <div class="tableArtwork"><img data-src="${this.esc(song.coverUrl || "")}" alt="" class="lazy-img" decoding="async"></div>
             <div class="tableSongInformation"><span class="tableSongTitle">${this.esc(song.title)}</span><span class="tableSongArtist">${this.esc(song.artist)}</span></div>
           </div>
         </td>
@@ -300,17 +310,18 @@ class Library {
         <td>${this.esc(song.duration || "")}</td>
         <td>
           <div class="rowActions">
-            <button type="button" class="tableAction heart${isFav ? " favorited is-favorite" : ""}" aria-label="Favorite" data-fav-song="${this.esc(song.id)}">${this.ui.likeStatus("song", isFav, false, null)}</button>
-            <button type="button" class="tableAction" aria-label="More options" data-more-song="${this.esc(song.id)}">${Icons.general.moreVert(16)}</button>
+            <button type="button" class="tableAction" aria-label="Play ${this.esc(song.title)}" data-action="play-song" data-song-id="${this.esc(song.id)}">${Icons.player.play(14)}</button>
+            <button type="button" class="tableAction heart" aria-label="Favorite ${this.esc(song.title)}" data-heart-type="song" data-heart-id="${this.esc(song.id)}"></button>
+            <button type="button" class="tableAction" aria-label="More options" data-action="song-menu" data-song-id="${this.esc(song.id)}">${Icons.general.moreVert(16)}</button>
           </div>
         </td>
       </tr>
     `;
   }
 
-  // ----------------------------------------------
-  // Empty / header
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
+  // Content / metadata
+  // //////////////////////////////////////////////////////////////////////
   emptyState(title, description) {
     return `<div class="emptyState"><div class="emptyIcon">${Icons.general.search(34)}</div><h3 class="emptyTitle">${this.esc(title)}</h3><p class="emptyDescription">${this.esc(description)}</p></div>`;
   }
@@ -319,17 +330,13 @@ class Library {
     return `<div class="resultsHeader"><div><h2 class="resultsTitle">${this.esc(title)}</h2><p class="resultsSubtitle">${this.esc(sub)}</p></div></div>`;
   }
 
-  // ----------------------------------------------
-  // Content / metadata
-  // ----------------------------------------------
-  /** Markup for the active view (overview or one category). */
   contentFor(view) {
     const state = this.ui.state;
 
     if (view === "songs") {
       const songs = this.pipeline(this.allSongs(state));
       if (!songs.length) return this.emptyState("No songs match", "Try clearing your search or filters.");
-      return `<div class="songTableWrapper"><table class="songTable"><thead><tr><th>#</th><th>Title</th><th>Album</th><th>Year</th><th>Time</th><th></th></tr></thead><tbody>${songs.map((song, i) => this.songRow(song, i)).join("")}</tbody></table></div>`;
+      return `<div class="songTableWrapper"><table class="songTable"><thead><tr><th>#</th><th>Title</th><th>Album</th><th>Year</th><th>Time</th><th></th></tr></thead><tbody>${songs.map((song, index) => this.songRow(song, index)).join("")}</tbody></table></div>`;
     }
 
     if (view === "albums") {
@@ -349,8 +356,9 @@ class Library {
     }
 
     if (view === "playlists") {
+      const query = this.query.trim().toLowerCase();
       const playlists = (state.playlists || []).filter(
-        (playlist) => !this.query.trim() || playlist.name.toLowerCase().includes(this.query.trim().toLowerCase())
+        (playlist) => !query || playlist.name.toLowerCase().includes(query)
       );
       if (!playlists.length) return this.emptyState("No playlists yet", "Create a playlist and it will show up here.");
       return `<div class="playlistGrid">${playlists.map((playlist) => this.playlistCard(playlist, state)).join("")}</div>`;
@@ -378,17 +386,21 @@ class Library {
     `;
   }
 
-  /** Result count label for the active view. */
   countFor(view) {
     const state = this.ui.state;
     const fmt = (n) => `${n.toLocaleString()} item${n === 1 ? "" : "s"}`;
 
     switch (view) {
-      case "songs":     return fmt(this.pipeline(this.allSongs(state)).length);
-      case "albums":    return fmt(this.pipeline(this.allAlbums(state)).length);
-      case "artists":   return fmt(this.pipeline(this.allArtists(state)).length);
-      case "playlists": return fmt((state.playlists || []).length);
-      case "genres":    return fmt(this.pipeline(this.allGenres(state)).length);
+      case "songs":
+        return fmt(this.pipeline(this.allSongs(state)).length);
+      case "albums":
+        return fmt(this.pipeline(this.allAlbums(state)).length);
+      case "artists":
+        return fmt(this.pipeline(this.allArtists(state)).length);
+      case "playlists":
+        return fmt((state.playlists || []).length);
+      case "genres":
+        return fmt(this.pipeline(this.allGenres(state)).length);
       default: {
         const total =
           this.allAlbums(state).length +
@@ -403,31 +415,32 @@ class Library {
   viewMeta(view) {
     return (
       {
-        overview:  ["Explore Your Collection", "A curated overview of your music."],
-        songs:     ["All Songs", "Every track in your library."],
-        albums:    ["All Albums", "Hover an album for the full story."],
-        artists:   ["All Artists", "The people behind your music."],
+        overview: ["Explore Your Collection", "A curated overview of your music."],
+        songs: ["All Songs", "Every track in your library."],
+        albums: ["All Albums", "Hover an album for the full story."],
+        artists: ["All Artists", "The people behind your music."],
         playlists: ["All Playlists", "Your curated collections."],
-        genres:    ["All Genres", "Browse by mood and style."],
+        genres: ["All Genres", "Browse by mood and style."],
       }[view] || ["", ""]
     );
   }
 
   sortLabel() {
-    return {
-      recent:     "Recently Added",
-      title:      "Title A-Z",
-      artist:     "Artist A-Z",
-      yearDesc:   "Newest First",
-      yearAsc:    "Oldest First",
-      mostPlayed: "Most Played",
-    }[this.sort];
+    return (
+      {
+        recent: "Recently Added",
+        title: "Title A-Z",
+        artist: "Artist A-Z",
+        yearDesc: "Newest First",
+        yearAsc: "Oldest First",
+        mostPlayed: "Most Played",
+      }[this.sort] || "Recently Added"
+    );
   }
 
-  // ----------------------------------------------
+  // //////////////////////////////////////////////////////////////////////
   // Render
-  // ----------------------------------------------
-  /** Page shell; content is hydrated after the shell is in the DOM. */
+  // //////////////////////////////////////////////////////////////////////
   render() {
     const tabs = [
       ["overview", "Overview"],
@@ -439,15 +452,15 @@ class Library {
     ];
 
     const filter = this.filter;
-
     const filterBtn = (type, label) => {
       const active = filter.type === type;
-      return `<button type="button" class="filterButton${active ? " has-filter is-active" : ""}" data-filter="${type}">${active ? this.esc(filter.label) : label}<span class="filterArrow">${Icons.general.chevronDown()}</span></button>`;
+      return `<button type="button" class="filterButton${active ? " has-filter is-active" : ""}" data-action="library-filter" data-filter="${type}">${active ? this.esc(filter.label) : label}<span class="filterArrow">${Icons.general.chevronDown()}</span></button>`;
     };
 
     const [title, sub] = this.viewMeta(this.view);
+    const loaded = this._loadedAll;
 
-    const html = `
+    return `
       <div data-page="library" class="bp browsePage">
         <div class="browseContainer">
           <header class="browseHeader">
@@ -456,204 +469,292 @@ class Library {
             <nav class="browseNavigation" aria-label="Browse categories">${tabs
               .map(
                 ([key, label]) =>
-                  `<button class="browseTab${this.view === key ? " is-active" : ""}" type="button" data-view="${key}">${label}</button>`
+                  `<button class="browseTab${this.view === key ? " is-active" : ""}" type="button" data-action="library-view" data-view="${key}"${this.view === key ? ' aria-current="page"' : ""}>${label}</button>`
               )
               .join("")}</nav>
             <div class="filterToolbar">
               <div class="filterGroup">
-                <button type="button" class="filterButton${filter.type === "all" ? " is-active" : ""}" data-filter="all">All</button>
+                <button type="button" class="filterButton${filter.type === "all" ? " is-active" : ""}" data-action="library-filter" data-filter="all">All</button>
                 ${filterBtn("artist", "Artist")}${filterBtn("genre", "Genre")}${filterBtn("year", "Year")}${filterBtn("decade", "Decade")}
               </div>
               <div class="displayControls">
-                <button type="button" class="sortButton" data-action="sort">${this.sortLabel()}<span>${Icons.general.chevronDown()}</span></button>
+                <button type="button" class="sortButton" data-action="library-sort">${this.sortLabel()}<span>${Icons.general.chevronDown()}</span></button>
                 <div class="viewToggle" aria-label="Display mode">
-                  <button type="button" class="viewButton${this.mode === "grid" ? " is-active" : ""}" aria-label="Grid view" data-view-mode="grid">${Icons.general.grid(15)}</button>
-                  <button type="button" class="viewButton${this.mode === "list" ? " is-active" : ""}" aria-label="List view" data-view-mode="list">${Icons.general.list(15)}</button>
+                  <button type="button" class="viewButton${this.mode === "grid" ? " is-active" : ""}" aria-label="Grid view" data-action="library-mode" data-view-mode="grid">${Icons.general.grid(15)}</button>
+                  <button type="button" class="viewButton${this.mode === "list" ? " is-active" : ""}" aria-label="List view" data-action="library-mode" data-view-mode="list">${Icons.general.list(15)}</button>
                 </div>
               </div>
             </div>
           </header>
           <div class="resultsHeader" id="browseResultsHeader"><div><h2 class="resultsTitle">${title}</h2><p class="resultsSubtitle">${sub}</p></div><span class="resultsCount" id="browseResultsCount">${this.countFor(this.view)}</span></div>
           <section class="dynamicContent" id="browseContent" aria-live="polite">
-            <div class="loadingLayer" id="loadingLayer" aria-hidden="false"><div class="loadingContent"><div class="loadingSpinner" aria-hidden="true"></div><div><div class="loadingTitle">Loading library...</div><p class="loadingDescription">Fetching tracks from the server.</p></div></div></div>
-            <div class="contentSection" data-content-view="${this.view}"></div>
+            <div class="loadingLayer${loaded ? " is-hidden" : ""}" id="loadingLayer" aria-hidden="${loaded ? "true" : "false"}"><div class="loadingContent"><div class="loadingSpinner" aria-hidden="true"></div><div><div class="loadingTitle">Loading library...</div><p class="loadingDescription">Fetching tracks from the server.</p></div></div></div>
+            <div class="contentSection" data-content-view="${this.view}">${this.contentFor(this.view)}</div>
           </section>
         </div>
       </div>
     `;
-
-    this.bindWhenReady();
-    return html;
   }
 
-  // ----------------------------------------------
-  // Binding
-  // ----------------------------------------------
-  bindWhenReady(attempts = 0) {
-    const root = document.querySelector('[data-page="library"].bp');
-    if (root) {
-      this.bindEvents(root);
-      this.hydrateAll(root);
-    } else if (attempts < 60) setTimeout(() => this.bindWhenReady(attempts + 1), 50);
+  // //////////////////////////////////////////////////////////////////////
+  // Lifecycle
+  // //////////////////////////////////////////////////////////////////////
+  mount(root, scope) {
+    this.scope = scope;
+    this.root = root.querySelector('[data-page="library"].bp') || root.querySelector('[data-page="library"]') || root;
+    const token = ++this.mountToken;
+
+    this.registerActions(scope);
+    this.bindShell(scope);
+    this.ensureLoaded(scope, token);
   }
 
-  /** Ensure the full library is loaded, then swap the loading layer out. */
-  async hydrateAll(root) {
-    if (!root) return;
+  /** Drop registerActions declarations for the page's scoped lifetime. */
+  registerActions(scope) {
+    Actions.register(scope, {
+      "library-view": (event, element) => {
+        const view = element.dataset.view;
+        if (!view || view === this.view) return;
+        this.view = view;
+        this.applyNav();
+      },
+      "library-filter": (event, element) => {
+        const type = element.dataset.filter;
+        if (!type) return;
+        if (type === "all") {
+          if (this.filter.type === "all") return;
+          this.filter = { type: "all", value: null, label: "" };
+          this.applyNav();
+          return;
+        }
+        this.openFilterMenu(element, type);
+      },
+      "library-sort": (event, element) => this.openSortMenu(element),
+      "library-mode": (event, element) => {
+        const mode = element.dataset.viewMode;
+        if (!mode || mode === this.mode) return;
+        this.mode = mode;
+        this.refreshContent();
+      },
+      "library-album-menu": (event, element) => {
+        window.contextMenu?.show(event.clientX, event.clientY, {
+          artistId: element.dataset.artistId,
+          albumId: element.dataset.albumId,
+        });
+      },
+    });
+  }
+
+  /** Page-local search input and card activation (click + keyboard). */
+  bindShell(scope) {
+    const root = this.root;
+
+    const searchInput = root.querySelector("#librarySearch");
+    if (searchInput) {
+      const applyQuery = scope.debounce(() => {
+        if (!scope.active) return;
+        this.query = searchInput.value;
+        this.refreshContent();
+      }, 160);
+      scope.listen(searchInput, "input", () => {
+        this.query = searchInput.value;
+        applyQuery();
+      });
+    }
+
+    const isFlatCard = (target) =>
+      target.closest(".rowItem[data-artist-id], .genreCard[data-genre], .playlistCard[data-playlist-id]");
+
+    scope.listen(root, "click", (event) => {
+      const card = isFlatCard(event.target);
+      if (!card || !root.contains(card)) return;
+      const control = Delegate.control(event, card);
+      if (control && control !== card) return;
+      this.activateCard(card);
+    });
+
+    scope.listen(root, "keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      const card = isFlatCard(target);
+      if (!card || card !== target) return;
+      event.preventDefault();
+      this.activateCard(card);
+    });
+
+    scope.on(Events.PLAYLIST_CHANGE, () => {
+      if (scope.active) this.refreshContent();
+    });
+  }
+
+  activateCard(card) {
+    if (card.classList.contains("rowItem")) {
+      const { artistId, albumId } = card.dataset;
+      if (albumId) this.ui.navigate("artist", { artistId, albumId });
+      else this.ui.navigate("artist", { artistId });
+      return;
+    }
+    if (card.classList.contains("playlistCard")) {
+      const playlist = this.ui.state.playlists.find(
+        (entry) => String(entry.id) === String(card.dataset.playlistId)
+      );
+      if (!playlist) return;
+      this.ui.state.selectedPlaylistName = playlist.name;
+      this.ui.state.selectedPlaylistId = playlist.id;
+      this.ui.navigate("playlists");
+      return;
+    }
+    if (card.classList.contains("genreCard")) {
+      this.openGenre(card.dataset.genre);
+    }
+  }
+
+  /** Navigate with the current library view/sort/filter so the URL matches. */
+  applyNav() {
+    this.closeMenu();
+    this.ui.navigate("library", {
+      view: this.view,
+      sort: this.sort,
+      filter: { ...this.filter },
+    });
+  }
+
+  // //////////////////////////////////////////////////////////////////////
+  // Async loading and content refresh
+  // //////////////////////////////////////////////////////////////////////
+  loadAll() {
+    if (this._loadedAll) return Promise.resolve(true);
     if (!this._loadingPromise) {
       this._loadingPromise = (async () => {
-        if (!this._loadedAll) {
+        let ok = false;
+        try {
           await window.MusicStore.loadAllSongs();
           this._loadedAll = true;
+          ok = true;
+        } catch (error) {
+          console.warn("[Library] full library load failed:", error);
+        } finally {
+          this._loadingPromise = null;
         }
+        return ok;
       })();
     }
-    await this._loadingPromise;
-    const layer = root.querySelector("#loadingLayer");
-    layer?.classList.add("is-hidden");
-    this.refreshContent(false);
+    return this._loadingPromise;
   }
 
-  getRoot() {
-    return document.querySelector('[data-page="library"].bp');
-  }
-
-  /** Re-render the current view and its header/count in place. */
-  refreshContent(withLoading = false) {
-    const root = this.getRoot();
-    if (!root) return;
-
-    const swap = () => {
-      const section = root.querySelector(".contentSection");
-      if (section) {
-        section.dataset.contentView = this.view;
-        section.innerHTML = this.contentFor(this.view);
-      }
-
-      const [title, sub] = this.viewMeta(this.view);
-      const head = root.querySelector("#browseResultsHeader");
-      if (head) {
-        head.querySelector(".resultsTitle").textContent = title;
-        head.querySelector(".resultsSubtitle").textContent = sub;
-      }
-
-      const count = root.querySelector("#browseResultsCount");
-      if (count) count.textContent = this.countFor(this.view);
-
-      root.querySelectorAll(".browseTab").forEach((tab) => tab.classList.toggle("is-active", tab.dataset.view === this.view));
-
-      this.hydrate(root.querySelector("#browseContent"));
-    };
-
-    if (withLoading) {
-      const layer = root.querySelector("#loadingLayer");
-      layer?.classList.remove("is-hidden");
-      setTimeout(() => {
-        swap();
-        layer?.classList.add("is-hidden");
-      }, 200);
-    } else {
-      swap();
+  async ensureLoaded(scope, token) {
+    if (this._loadedAll) {
+      this.hideLoader();
+      return;
     }
+    const ok = await this.loadAll();
+    if (!scope.active || token !== this.mountToken || !this.root?.isConnected) return;
+    this.hideLoader();
+    if (!ok && !this._warnedLoadFailure) {
+      this._warnedLoadFailure = true;
+      this.ui.state.showToast?.("Could not load the full library", "warning");
+    }
+    this.refreshContent();
+    window.heartManager?.refresh(this.root);
   }
 
-  /** Bind per-card behaviours (hearts, menus, album play/queue). */
-  hydrate(scope) {
-    if (!scope) return;
+  hideLoader() {
+    const layer = this.root?.querySelector("#loadingLayer");
+    if (!layer) return;
+    layer.classList.add("is-hidden");
+    layer.setAttribute("aria-hidden", "true");
+  }
 
-    window.heartManager?.bindAll(scope);
+  /** Re-render the active view in place (search, mode, playlist changes). */
+  refreshContent() {
+    const root = this.root;
+    if (!root || !root.isConnected) return;
 
-    scope.querySelectorAll("[data-more-song]").forEach((el) => {
-      if (el.moreBound) return;
-      el.moreBound = true;
-      el.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.ui.contentEvents.showSongMenu(el.dataset.moreSong, e);
-      });
+    const section = root.querySelector(".contentSection");
+    if (section) {
+      section.dataset.contentView = this.view;
+      section.innerHTML = this.contentFor(this.view);
+      window.heartManager?.refresh(section);
+    }
+
+    const [title, sub] = this.viewMeta(this.view);
+    const titleEl = root.querySelector("#browseResultsHeader .resultsTitle");
+    if (titleEl) titleEl.textContent = title;
+    const subEl = root.querySelector("#browseResultsHeader .resultsSubtitle");
+    if (subEl) subEl.textContent = sub;
+    const countEl = root.querySelector("#browseResultsCount");
+    if (countEl) countEl.textContent = this.countFor(this.view);
+
+    root.querySelectorAll(".browseTab").forEach((tab) => {
+      const active = tab.dataset.view === this.view;
+      tab.classList.toggle("is-active", active);
+      if (active) tab.setAttribute("aria-current", "page");
+      else tab.removeAttribute("aria-current");
     });
-
-    scope.querySelectorAll("[data-play-album]").forEach((el) => {
-      if (el.paBound) return;
-      el.paBound = true;
-      el.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        const data = JSON.parse(el.dataset.playAlbum);
-        const queue = await Utils.albumQueue(data.artistId, data.albumId);
-        if (queue.length) this.ui.audioPlayer.playSong(queue[0], queue, true, "album");
-      });
-    });
-
-    scope.querySelectorAll('[data-action="add-album-to-queue"]').forEach((el) => {
-      if (el.aqBound) return;
-      el.aqBound = true;
-      el.addEventListener("click", async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-
-        const state = this.ui.state;
-        const albumId = el.dataset.albumId;
-        const stub = state.getAlbumById(albumId);
-        if (!stub) return;
-        const album = await window.MusicStore.loadAlbum(stub.artistId, albumId).catch(() => null);
-        if (!album?.songs?.length) return;
-
-        const queue = await Utils.albumQueue(stub.artistId, albumId);
-        const currentQueue = state.queue || [];
-        state.queue = [...currentQueue, ...queue];
-
-        if (state.currentSong) {
-          state.queueIndex = state.queue.findIndex((s) => s.id == state.currentSong.id);
-        }
-        state.showToast(`Added ${queue.length} song${queue.length === 1 ? "" : "s"} to queue`);
-      });
+    root.querySelectorAll(".viewButton").forEach((button) => {
+      button.classList.toggle("is-active", button.dataset.viewMode === this.mode);
     });
   }
 
-  closeMenus() {
-    this.getRoot()?.querySelectorAll(".filterMenu").forEach((menu) => menu.remove());
+  // //////////////////////////////////////////////////////////////////////
+  // Filter and sort menus
+  // //////////////////////////////////////////////////////////////////////
+  closeMenu() {
+    if (this.menuScope) {
+      this.menuScope.dispose();
+      this.menuScope = null;
+    }
+    if (this.menu) {
+      this.menu.remove();
+      this.menu = null;
+    }
+    this.menuAnchor = null;
   }
 
-  /** Pop a filter/sort menu under its anchor button. */
-  openMenu(anchorBtn, items, current, onSelect) {
-    this.closeMenus();
-
-    const root = this.getRoot();
-    if (!root) return;
+  openMenu(anchor, items, current, onSelect) {
+    const pageScope = this.scope;
+    if (!pageScope?.active || !this.root) return;
+    if (this.menuAnchor === anchor && this.menu) {
+      this.closeMenu();
+      return;
+    }
+    this.closeMenu();
 
     const menu = document.createElement("div");
     menu.className = "filterMenu";
+    menu.setAttribute("role", "menu");
     menu.innerHTML = items
       .map(
         (item) =>
-          `<button type="button" class="filterMenuItem${String(item.value) === String(current) ? " is-active" : ""}" data-value="${this.esc(item.value)}"><span>${this.esc(item.label)}</span>${item.count != null ? `<span class="count">${item.count}</span>` : ""}</button>`
+          `<button type="button" role="menuitem" class="filterMenuItem${String(item.value) === String(current) ? " is-active" : ""}" data-value="${this.esc(item.value)}"><span>${this.esc(item.label)}</span>${item.count != null ? `<span class="count">${item.count}</span>` : ""}</button>`
       )
       .join("");
 
-    root.appendChild(menu);
+    this.root.appendChild(menu);
 
-    const rect = anchorBtn.getBoundingClientRect();
-    const rootRect = root.getBoundingClientRect();
-    menu.style.top = `${rect.bottom - rootRect.top + root.scrollTop + 6}px`;
+    const rect = anchor.getBoundingClientRect();
+    const rootRect = this.root.getBoundingClientRect();
+    menu.style.top = `${rect.bottom - rootRect.top + this.root.scrollTop + 6}px`;
     menu.style.left = `${Math.max(8, rect.left - rootRect.left)}px`;
 
-    menu.addEventListener("click", (e) => {
-      const item = e.target.closest(".filterMenuItem");
-      if (!item) return;
-      e.stopPropagation();
-      onSelect(item.dataset.value);
-      this.closeMenus();
+    const menuScope = pageScope.child("library-menu");
+    this.menuScope = menuScope;
+    this.menu = menu;
+    this.menuAnchor = anchor;
+
+    menuScope.listen(menu, "click", (event) => {
+      const button = event.target instanceof Element ? event.target.closest(".filterMenuItem") : null;
+      if (!button || !menu.contains(button)) return;
+      const value = button.dataset.value;
+      this.closeMenu();
+      onSelect(value);
     });
 
-    setTimeout(() => {
-      this.menuCloser = (e) => {
-        if (!menu.contains(e.target)) this.closeMenus();
-      };
-      document.addEventListener("click", this.menuCloser, { once: true });
-    }, 0);
+    Gestures.outside(menuScope, [menu, anchor], () => this.closeMenu());
   }
 
-  /** Build and open the menu for one filter category. */
-  openFilterMenu(btn, type) {
+  openFilterMenu(button, type) {
     const state = this.ui.state;
     let items = [];
 
@@ -662,19 +763,24 @@ class Library {
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((artist) => ({ value: artist.id, label: artist.name, count: artist.songCount }));
     } else if (type === "genre") {
-      items = this.allGenres(state).map((genre) => ({ value: genre.name, label: genre.name, count: genre.count }));
+      items = this.allGenres(state).map((genre) => ({
+        value: genre.name,
+        label: genre.name,
+        count: genre.count,
+      }));
     } else if (type === "year") {
-      const years = [...new Set(this.allAlbums(state).map((album) => album.year).filter(Boolean))].sort().reverse();
-      items = years.map((year) => ({ value: year, label: year }));
+      const years = Array.from(new Set(this.allAlbums(state).map((album) => album.year).filter(Boolean)))
+        .sort((a, b) => Number(b) - Number(a));
+      items = years.map((year) => ({ value: year, label: String(year) }));
     } else if (type === "decade") {
-      const decades = [
-        ...new Set(
+      const decades = Array.from(
+        new Set(
           this.allAlbums(state)
             .map((album) => album.year)
             .filter(Boolean)
             .map((year) => Math.floor(Number(year) / 10) * 10)
-        ),
-      ].sort((a, b) => b - a);
+        )
+      ).sort((a, b) => b - a);
       items = decades.map((decade) => ({ value: decade, label: `${decade}s` }));
     }
 
@@ -683,15 +789,17 @@ class Library {
       return;
     }
 
-    this.openMenu(btn, items, this.filter.type === type ? this.filter.value : null, (value) => {
-      const item = items.find((i) => String(i.value) === String(value));
-      this.filter = { type, value, label: item ? item.label : value };
-      this.ui.render();
+    const current = this.filter.type === type ? this.filter.value : null;
+    this.openMenu(button, items, current, (value) => {
+      const chosen = items.find((item) => String(item.value) === String(value));
+      if (!chosen) return;
+      if (this.filter.type === type && String(this.filter.value) === String(chosen.value)) return;
+      this.filter = { type, value: chosen.value, label: chosen.label };
+      this.applyNav();
     });
   }
 
-  /** Build and open the sort menu. */
-  openSortMenu(btn) {
+  openSortMenu(button) {
     const items = [
       { value: "recent", label: "Recently Added" },
       { value: "title", label: "Title A-Z" },
@@ -701,163 +809,42 @@ class Library {
       { value: "mostPlayed", label: "Most Played" },
     ];
 
-    this.openMenu(btn, items, this.sort, (value) => {
+    this.openMenu(button, items, this.sort, (value) => {
+      if (!value || value === this.sort) return;
       this.sort = value;
-      this.ui.render();
+      this.applyNav();
     });
   }
 
+  // //////////////////////////////////////////////////////////////////////
+  // Public playback / navigation helpers
+  // //////////////////////////////////////////////////////////////////////
   /** Queue every song by an artist and start playback. */
   async playArtist(artistId) {
-    const state = this.ui.state;
+    if (!artistId) return;
     const artist = await window.MusicStore.loadArtist(artistId).catch(() => null);
-    if (!artist) return;
+    if (!artist) {
+      this.ui.state.showToast?.("Artist could not be loaded", "warning");
+      return;
+    }
 
     const queues = await Promise.all(
       (artist.albums || []).map((album) => Utils.albumQueue(artistId, album.id))
     );
-    const queue = queues.flat();
-    if (queue.length) {
-      this.ui.audioPlayer.playSong(queue[0], queue, true, "artist");
-      state.showToast?.(`Playing ${artist.artist}`);
+    const queue = queues.flat().filter(Boolean);
+    if (!queue.length) {
+      this.ui.state.showToast?.("No songs available for this artist", "info");
+      return;
     }
+    this.ui.audioPlayer.playSong(queue[0], queue, true, "artist");
+    this.ui.state.showToast?.(`Playing ${artist.artist || artist.name || "artist"}`);
   }
 
-  /** Delegated click/input handling for the library shell (bound once). */
-  bindEvents(root) {
-    if (!root || root.browseDelegated) return;
-    root.browseDelegated = true;
-
-    const ui = this.ui;
-
-    root.addEventListener("click", async (e) => {
-      const tab = e.target.closest(".browseTab");
-      if (tab) {
-        e.stopPropagation();
-        if (tab.dataset.view !== this.view) {
-          this.view = tab.dataset.view;
-          this.refreshContent(true);
-        }
-        return;
-      }
-
-      const filterBtn = e.target.closest(".filterButton");
-      if (filterBtn) {
-        e.stopPropagation();
-        const type = filterBtn.dataset.filter;
-        if (type === "all") {
-          if (this.filter.type !== "all") {
-            this.filter = { type: "all", value: null, label: "" };
-            ui.render();
-          }
-          return;
-        }
-        this.openFilterMenu(filterBtn, type);
-        return;
-      }
-
-      if (e.target.closest('[data-action="sort"]')) {
-        e.stopPropagation();
-        this.openSortMenu(e.target.closest('[data-action="sort"]'));
-        return;
-      }
-
-      const viewBtn = e.target.closest(".viewButton[data-view-mode]");
-      if (viewBtn) {
-        e.stopPropagation();
-        if (viewBtn.dataset.viewMode !== this.mode) {
-          this.mode = viewBtn.dataset.viewMode;
-          root.querySelectorAll(".viewButton").forEach((b) => b.classList.toggle("is-active", b === viewBtn));
-          this.refreshContent(false);
-        }
-        return;
-      }
-
-      const albumMore = e.target.closest("[data-album-more]");
-      if (albumMore) {
-        e.stopPropagation();
-        window.contextMenu?.show(e.clientX, e.clientY, {
-          artistId: albumMore.dataset.artistId,
-          albumId: albumMore.dataset.albumId,
-        });
-        return;
-      }
-
-      const artistPlay = e.target.closest("[data-artist-play]");
-      if (artistPlay) {
-        e.stopPropagation();
-        this.playArtist(artistPlay.dataset.artistPlay);
-        return;
-      }
-
-      const artistOpen = e.target.closest("[data-artist-open]");
-      if (artistOpen) {
-        e.stopPropagation();
-        ui.navigate("artist", artistOpen.dataset.artistOpen);
-        return;
-      }
-
-      const genre = e.target.closest(".genreCard[data-genre]");
-      if (genre) {
-        e.stopPropagation();
-        if (window.pagesActions?.playGenre) window.pagesActions.playGenre(genre.dataset.genre);
-        return;
-      }
-
-      const plCard = e.target.closest(".playlistCard[data-playlist-id]");
-      if (plCard) {
-        e.stopPropagation();
-        const playlist = ui.state.playlists.find((p) => String(p.id) === String(plCard.dataset.playlistId));
-        if (playlist) {
-          ui.state.selectedPlaylistName = playlist.name;
-          ui.state.selectedPlaylistId = playlist.id;
-          ui.navigate("playlists");
-        }
-        return;
-      }
-
-      const songRow = e.target.closest("tr[data-song-id]");
-      if (songRow) {
-        if (e.target.closest("button")) return;
-        e.stopPropagation();
-        let song = ui.state.getSongById(songRow.dataset.songId);
-        if (!song) {
-          await window.MusicStore.loadAlbum(songRow.dataset.artistId, songRow.dataset.albumId).catch(() => null);
-          song = ui.state.getSongById(songRow.dataset.songId);
-        }
-        if (!song) return;
-
-        const queue = [...root.querySelectorAll("tr[data-song-id]")]
-          .map((row) => ui.state.getSongById(row.dataset.songId))
-          .filter(Boolean);
-
-        ui.audioPlayer.playSong(song, queue.length ? queue : null, true, "library");
-        return;
-      }
-
-      const rowItem = e.target.closest(".rowItem[data-artist-id]");
-      if (rowItem) {
-        if (e.target.closest("button")) return;
-        e.stopPropagation();
-        ui.navigate("artist", rowItem.dataset.artistId, rowItem.dataset.albumId || null);
-        return;
-      }
-    });
-
-    const searchInput = root.querySelector("#librarySearch");
-    if (searchInput && !searchInput.browseSearchBound) {
-      searchInput.browseSearchBound = true;
-
-      let timer;
-      searchInput.addEventListener("input", () => {
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          this.query = searchInput.value;
-          this.refreshContent(false);
-        }, 160);
-      });
-    }
+  /** Show every song of a genre in the songs view. */
+  openGenre(genreName) {
+    if (!genreName) return;
+    this.view = "songs";
+    this.filter = { type: "genre", value: genreName, label: genreName };
+    this.applyNav();
   }
-
-  destroy() {}
 }

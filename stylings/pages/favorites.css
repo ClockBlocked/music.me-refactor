@@ -987,7 +987,7 @@
 }
 
 /* Heart Fix & Coloring */
-.heart, [data-fav-song] {
+.heart, [data-heart-type] {
   color: rgba(var(--textSecondary) / 1);
   transition: color 0.2s ease, transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
@@ -1257,8 +1257,8 @@
 }
 
 [data-page="favorites"] .heart,
-[data-page="favorites"] [data-fav-song] {
-  /* existing heart styles remain */
+[data-page="favorites"] [data-heart-type] {
+  color: rgba(var(--textSecondary) / 1);
 }
 
 @keyframes fadeInUp {

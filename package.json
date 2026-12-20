@@ -1,0 +1,10 @@
+{
+  "name": "mybeats-music",
+  "private": true,
+  "version": "1.0.0",
+  "description": "MyBeats music player — event-driven vanilla JavaScript client",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "check": "node --test tests/*.test.mjs"
+  }
+}

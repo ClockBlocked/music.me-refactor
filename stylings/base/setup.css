@@ -292,6 +292,15 @@ pre {
   transform: translateY(-10px);
 }
 
+[data-song-row] {
+  cursor: pointer;
+}
+
+[data-song-row].is-selected {
+  background: rgba(var(--textSecondary) / 0.12);
+  box-shadow: inset 3px 0 0 var(--red);
+}
+
 
 
 
@@ -303,9 +312,7 @@ pre {
 }
 
 .heart,
-[data-fav-song],
-[data-artist-heart],
-[data-heart-playlist] {
+[data-heart-type] {
   display: inline-flex;
   align-items: center;
   justify-content: center;

@@ -368,6 +368,8 @@
       this.el = null;
       this.metadata = null;
       this.busy = false;
+      this.scope = null;
+      this.hideScope = null;
     }
 
     // ----------------------------------------------
@@ -394,7 +396,12 @@
     // ----------------------------------------------
     /** Build the sheet, mount it and focus the title field. */
     open() {
+      if (this.hideScope) {
+        this.hideScope.dispose();
+        this.hideScope = null;
+      }
       this.metadata = this.initialMetadata(this.song);
+      this.scope = AppEvents.scope("download-sheet");
       this.el = document.createElement("div");
       this.el.className = "dsheet-overlay";
       this.el.setAttribute("data-download-sheet", "");
@@ -402,10 +409,9 @@
       document.body.appendChild(this.el);
       document.documentElement.classList.add("dsheet-lock");
 
-      requestAnimationFrame(() => this.el.classList.add("is-open"));
-
+      this.scope.frame(() => this.el?.classList.add("is-open"));
       this.bindEvents();
-      setTimeout(
+      this.scope.timeout(
         () => this.el?.querySelector("[data-dsheet-field='title']")?.focus(),
         260
       );
@@ -415,13 +421,23 @@
     /** Animate the sheet away; ignored while a download is running. */
     close() {
       if (!this.el || this.busy) return;
-
       const el = this.el;
-      el.classList.remove("is-open");
-      document.documentElement.classList.remove("dsheet-lock");
-      document.removeEventListener("keydown", this.escHandler, true);
-      setTimeout(() => el.remove(), 320);
       this.el = null;
+      if (this.scope) {
+        this.scope.dispose();
+        this.scope = null;
+      }
+      document.documentElement.classList.remove("dsheet-lock");
+      el.classList.remove("is-open");
+      const hideScope = AppEvents.scope("download-sheet-hide");
+      this.hideScope = hideScope;
+      const done = () => {
+        el.remove();
+        if (this.hideScope === hideScope) this.hideScope = null;
+        hideScope.dispose();
+      };
+      hideScope.listen(el, "transitionend", done, { once: true });
+      hideScope.timeout(done, 320);
     }
 
     // ----------------------------------------------
@@ -458,7 +474,7 @@
           <div class="dsheet-body scroll-contain">
             <div class="dsheet-art">
               <div class="dsheet-art-frame">
-                <img class="dsheet-art-img" data-dsheet-art src="${Utils.esc(m.coverUrl)}" alt="Cover art" onerror="this.style.opacity='0'">
+                <img class="dsheet-art-img" data-dsheet-art src="${Utils.esc(m.coverUrl || Config.DEFAULT_COVER)}" alt="Cover art">
               </div>
               <div class="dsheet-art-controls">
                 <label class="dsheet-art-pick">
@@ -505,58 +521,69 @@
     /** Wire sheet-level clicks, field edits and the Escape key. */
     bindEvents() {
       const el = this.el;
+      const scope = this.scope;
 
-      el.addEventListener("click", (e) => {
-        if (e.target.closest("[data-dsheet-close]")) {
-          e.preventDefault();
+      scope.listen(el, "click", (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target) return;
+        if (target.closest("[data-dsheet-close]")) {
+          event.preventDefault();
           this.close();
+          return;
+        }
+        if (target.closest("[data-dsheet-confirm]")) {
+          event.preventDefault();
+          this.handleDownload();
         }
       });
 
-      el.querySelectorAll("[data-dsheet-field]").forEach((input) => {
-        input.addEventListener("input", () => {
-          this.metadata[input.dataset.dsheetField] = input.value;
-
-          if (input.dataset.dsheetField === "coverUrl") {
-            const art = el.querySelector("[data-dsheet-art]");
-            if (art) {
-              art.src = input.value;
-              art.style.opacity = "1";
-            }
+      scope.listen(el, "input", (event) => {
+        const input = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement
+          ? event.target
+          : null;
+        if (!input?.dataset.dsheetField) return;
+        this.metadata[input.dataset.dsheetField] = input.value;
+        if (input.dataset.dsheetField === "coverUrl") {
+          const art = el.querySelector("[data-dsheet-art]");
+          if (art) {
+            art.src = input.value || Config.DEFAULT_COVER;
+            art.style.opacity = "1";
           }
-        });
+        }
       });
 
-      el.querySelector("[data-dsheet-cover-file]")?.addEventListener("change", (e) => {
-        const file = e.target.files?.[0];
+      scope.listen(el, "change", (event) => {
+        const input = event.target;
+        if (!(input instanceof HTMLInputElement) || !input.matches("[data-dsheet-cover-file]")) return;
+        const file = input.files?.[0];
         if (!file) return;
-
         const reader = new FileReader();
         reader.onload = () => {
+          if (!scope.active) return;
           const dataUrl = String(reader.result || "");
           this.metadata.coverUrl = dataUrl;
-
           const urlInput = el.querySelector("[data-dsheet-field='coverUrl']");
           if (urlInput) urlInput.value = dataUrl;
-
           const art = el.querySelector("[data-dsheet-art]");
           if (art) {
             art.src = dataUrl;
             art.style.opacity = "1";
           }
         };
+        reader.onerror = () => this.ui?.state?.showToast?.("Could not read the artwork file", "warning");
         reader.readAsDataURL(file);
       });
 
-      el.querySelector("[data-dsheet-confirm]")?.addEventListener("click", () => this.handleDownload());
+      scope.listen(el, "error", (event) => {
+        const img = event.target;
+        if (img instanceof HTMLImageElement && img.matches("[data-dsheet-art]")) img.style.opacity = "0";
+      }, { capture: true });
 
-      this.escHandler = (e) => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          this.close();
-        }
-      };
-      document.addEventListener("keydown", this.escHandler, true);
+      scope.listen(document, "keydown", (event) => {
+        if (event.key !== "Escape") return;
+        event.stopPropagation();
+        this.close();
+      }, { capture: true });
     }
 
     // ----------------------------------------------
@@ -754,6 +781,9 @@
       this.player = null;
       this.activeVideoId = null;
       this.busy = false;
+      this.token = 0;
+      this.scope = AppEvents.scope("video");
+      this.viewScope = null;
     }
 
     get isActive() {
@@ -764,17 +794,25 @@
     // Public API
     // ----------------------------------------------
     /** Open the video for `song`, or close it when already open. */
-    toggle(song) {
+    togglePlayback(song) {
       if (this.isActive) return this.close();
       return this.open(song || this.ui.state.currentSong);
+    }
+
+    /** Reset the per-attempt scope that owns retry/close listeners. */
+    resetViewScope() {
+      if (this.viewScope) this.viewScope.dispose();
+      this.viewScope = this.scope.child("video-view");
+      return this.viewScope;
     }
 
     /** Find and mount a YouTube player for `song`. */
     async open(song) {
       if (!song || this.busy) return;
-
       const wrapper = DOM.id(ElementIds.ALBUM_WRAPPER);
       if (!wrapper) return;
+      const token = ++this.token;
+      const viewScope = this.resetViewScope();
 
       this.busy = true;
       wrapper.classList.add("video-mode", "is-loading");
@@ -782,79 +820,85 @@
 
       let result = null;
       let err = null;
-
       try {
         result = await this.service.findMusicVideo(song);
-      } catch (e) {
-        err = e;
+      } catch (error) {
+        err = error;
       }
+      if (token !== this.token) return;
 
       if (!result) {
         wrapper.classList.remove("is-loading");
-
         const msg = err ? Utils.esc(err.message) : "No matching video found.";
         wrapper.innerHTML = `
           <div class="video-error">
             <p class="video-error-title">Video unavailable</p>
             <p class="video-error-msg">${msg}</p>
-            <p class="video-error-hint">Add a YouTube Data API key in Settings → YouTube to enable video search.</p>
+            <p class="video-error-hint">Video search is unavailable right now. Try again later.</p>
             <div class="video-error-actions">
               <button type="button" class="dsheet-btn ghost" data-video-retry>Try again</button>
               <button type="button" class="dsheet-btn ghost" data-video-close>Back to artwork</button>
             </div>
           </div>`;
-
-        wrapper
-          .querySelector("[data-video-retry]")
-          ?.addEventListener("click", () => {
+        viewScope.listen(wrapper, "click", (event) => {
+          const target = event.target instanceof Element ? event.target : null;
+          if (!target) return;
+          if (target.closest("[data-video-retry]")) {
+            event.preventDefault();
             this.busy = false;
             this.open(song);
-          });
-
-        wrapper
-          .querySelector("[data-video-close]")
-          ?.addEventListener("click", () => {
+          } else if (target.closest("[data-video-close]")) {
+            event.preventDefault();
             this.busy = false;
-            this.restoreArtwork();
-            this.updateDrawerUI();
-          });
-
+            this.close({ resumeAudio: false });
+          }
+        });
         this.busy = false;
         return;
       }
 
       this.activeVideoId = result.videoId;
       this.ui.state.isVideoOpen = true;
-      this.ui.state.videoInfo = {
-        videoId: result.videoId,
-        title: result.title,
-        channel: result.channel,
-      };
+      this.ui.state.videoInfo = { videoId: result.videoId, title: result.title, channel: result.channel };
       this.updateDrawerUI();
-
-      // Pause the audio track while the video plays.
       if (this.ui.state.isPlaying) this.ui.audioPlayer.togglePlay();
 
       wrapper.classList.remove("is-loading");
       wrapper.innerHTML = `<div class="yt-player-host" id="yt-player-host"></div>`;
-
       const host = wrapper.querySelector("#yt-player-host");
-      this.player = await this.service.createPlayer(host, result.videoId, { autoplay: true });
+      try {
+        const player = await this.service.createPlayer(host, result.videoId, { autoplay: true });
+        if (token !== this.token) {
+          this.service.destroyPlayer();
+          return;
+        }
+        this.player = player;
+      } catch (error) {
+        if (token === this.token) {
+          this.busy = false;
+          this.ui.state.showToast?.("Could not load the video player", "error");
+          this.close({ resumeAudio: false });
+        }
+        return;
+      }
       this.busy = false;
     }
 
     /** Destroy the player and restore the album artwork. */
     close({ resumeAudio = true } = {}) {
+      this.token += 1;
+      if (this.viewScope) {
+        this.viewScope.dispose();
+        this.viewScope = null;
+      }
       this.service.destroyPlayer();
       this.player = null;
       this.activeVideoId = null;
       this.ui.state.isVideoOpen = false;
       this.ui.state.videoInfo = null;
       this.busy = false;
-
       this.restoreArtwork();
       this.updateDrawerUI();
-
       if (resumeAudio && this.ui.state.currentSong && !this.ui.state.isPlaying) {
         this.ui.audioPlayer.togglePlay();
       }
@@ -906,77 +950,48 @@
   // //////////////////////////////////////////////////////////////////////
 
   /** Lazily attach download/video controllers to the shared UIManager. */
-  function ensureController() {
-    const ui = window.uiManager;
-    if (!ui) return null;
+  let downloadScope = null;
 
-    if (!ui.videoController) ui.videoController = new VideoController(ui);
+  /** Attach download/video controllers and register delegated actions once. */
+  function install(ui) {
+    const target = ui || window.uiManager;
+    if (!target) return null;
 
-    if (!ui.downloadSheet) {
-      ui.downloadSheet = {
+    if (!target.videoController) target.videoController = new VideoController(target);
+    if (!target.downloadSheet) {
+      target.downloadSheet = {
         open: (song, opts) => DownloadManager.openSheet(song, opts),
-        openPlaylist: (pl) => DownloadManager.openPlaylistSheet(pl),
+        openPlaylist: (playlist) => DownloadManager.openPlaylistSheet(playlist),
       };
     }
-    return ui;
-  }
-  /** Install the delegated download action handlers exactly once. */
-  function installDelegates() {
-    if (document.mbDownloadDelegated) return;
-    document.mbDownloadDelegated = true;
 
-    // Capture phase so we beat song-row click handlers.
-    document.addEventListener(
-      "click",
-      (e) => {
-        const dl = e.target.closest('[data-action="download-song"]');
-        if (dl) {
-          e.preventDefault();
-          e.stopPropagation();
-
-          const song = window.uiManager?.state?.getSongById(dl.dataset.songId);
-          if (song) {
-            ensureController();
-            DownloadManager.openSheet(song);
-          } else {
-            window.uiManager?.state?.showToast?.("Song not found", "error");
-          }
+    if (downloadScope) return target;
+    downloadScope = AppEvents.scope("downloads");
+    Actions.register(downloadScope, {
+      "download-song": (event, element) => {
+        const state = target.state;
+        const song = state.getSongById(element.dataset.songId);
+        if (!song) {
+          state.showToast("Song not found", "error");
           return;
         }
-
-        const dlPl = e.target.closest('[data-action="download-playlist"]');
-        if (dlPl) {
-          e.preventDefault();
-          e.stopPropagation();
-
-          const state = window.uiManager?.state;
-          const playlist =
-            state?.playlists?.find((p) => p.name === state.selectedPlaylistName) ||
-            state?.playlists?.find((p) => String(p.id) === String(state.selectedPlaylistId));
-
-          if (playlist) {
-            ensureController();
-            DownloadManager.openPlaylistSheet(playlist);
-          } else {
-            state?.showToast?.("Playlist not found", "error");
-          }
-        }
+        DownloadManager.openSheet(song);
       },
-      true
-    );
+      "download-playlist": (event, element) => {
+        const state = target.state;
+        const id = element.dataset.playlistId || state.selectedPlaylistId;
+        const playlist = id
+          ? window.favoritesPlaylists?.getPlaylist(id)
+          : state.playlists.find((item) => item.name === state.selectedPlaylistName);
+        if (!playlist) {
+          state.showToast("Playlist not found", "error");
+          return;
+        }
+        DownloadManager.openPlaylistSheet(playlist);
+      },
+    });
+    return target;
   }
-
-  installDelegates();
-  ensureController();
-
-  const iv = setInterval(() => {
-    if (window.uiManager) {
-      ensureController();
-      clearInterval(iv);
-    }
-  }, 250);
-
-  window.addEventListener("load", ensureController);
 
   window.MyBeats = window.MyBeats || {};
   window.MyBeats.Downloads = {
@@ -985,6 +1000,6 @@
     DownloadSheet,
     DownloadManager,
     VideoController,
-    install: ensureController,
+    install,
   };
 })();

@@ -928,7 +928,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-[data-page="artist"] .songItem .right :is(.heartOLD, .downloadBtn, .moreMenu) {
+[data-page="artist"] .songItem .right :is(.heart, .downloadBtn, .moreMenu) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -947,32 +947,32 @@
     transform 0.32s var(--row-bounce);
 }
 
-[data-page="artist"] .songItem .right :is(.heartOLD, .downloadBtn, .moreMenu) svg {
+[data-page="artist"] .songItem .right :is(.heart, .downloadBtn, .moreMenu) svg {
   width: 16px;
   height: 16px;
   display: block;
 }
 
-[data-page="artist"] .songItem .right :is(.heartOLD, .downloadBtn, .moreMenu):hover {
+[data-page="artist"] .songItem .right :is(.heart, .downloadBtn, .moreMenu):hover {
   color: rgb(var(--textPrimary));
   background: rgba(var(--bgButtons) / 0.7);
 }
 
-[data-page="artist"] .songItem .right .heartOLD.favorited {
+[data-page="artist"] .songItem .right .heart.favorited {
   color: rgba(var(--colorRed) / 1);
   opacity: 1;
   transform: none;
   pointer-events: auto;
 }
 
-[data-page="artist"] .songItem:hover .right :is(.heartOLD, .downloadBtn, .moreMenu),
-[data-page="artist"] .songItem .right :is(.heartOLD, .downloadBtn, .moreMenu):focus-visible {
+[data-page="artist"] .songItem:hover .right :is(.heart, .downloadBtn, .moreMenu),
+[data-page="artist"] .songItem .right :is(.heart, .downloadBtn, .moreMenu):focus-visible {
   opacity: 1;
   transform: translateX(0) scale(1);
   pointer-events: auto;
 }
 
-[data-page="artist"] .songItem .right :is(.heartOLD, .downloadBtn, .moreMenu):active {
+[data-page="artist"] .songItem .right :is(.heart, .downloadBtn, .moreMenu):active {
   transform: translateX(0) scale(0.82);
   transition-duration: 0.12s;
 }
@@ -1095,7 +1095,7 @@
     display: none;
   }
 
-  [data-page="artist"] .songItem .right .heartOLD {
+  [data-page="artist"] .songItem .right .heart {
     opacity: 1;
     transform: none;
     pointer-events: auto;

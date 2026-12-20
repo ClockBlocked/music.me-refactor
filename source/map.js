@@ -66,22 +66,50 @@ const StorageKeys = Object.freeze({
   REPEAT_MODE: "mybeats_repeat_mode",
   SHUFFLED: "mybeats_shuffled",
   RECENTLY_PLAYED: "mybeats_recently_played",
+
+  // Library data owned by the favourites store and playlist store
+  FAVORITES: "mybeats.favorites.v1",
+  PLAYLISTS: "mybeats.playlists.v1",
+
+  // Cross-tab transport and opt-in event diagnostics
+  SYNC: "mybeats.sync",
+  DEBUG_EVENTS: "mybeats.debug.events",
 });
 
 // ////////////////////////////////////////////////////////////////////////
 // Events
 // ////////////////////////////////////////////////////////////////////////
 const Events = Object.freeze({
-  FAVORITES_CHANGED: "mybeats:favorites-changed",
-  QUEUE_CHANGED: "mybeats:queue-changed",
-  PLAYLISTS_CHANGED: "mybeats:playlists-changed",
-  RECENTLY_PLAYED: "mybeats:recently-played",
-  PLAY_COUNTS_CHANGED: "mybeats:play-counts",
-  LIBRARY_CHANGED: "mybeats:library-changed",
-  PLAYBACK_CHANGED: "mybeats:playback-change",
-  PAGE_CHANGED: "mybeats:page-change",
-  ALBUM_SWAPPED: "mybeats:album-swapped",
-  THEME_CHANGED: "themechange",
+  // Lifecycle and intent events (see EVENT_SPECS in core/events.js)
+  SONG_BEFORE_CHANGE: "songbeforechange",
+  PAGE_BEFORE_CHANGE: "pagebeforechange",
+
+  // Required application events
+  SONG_CHANGE: "songchange",
+  ALBUM_CHANGE: "albumchange",
+  FAVORITE_CHANGE: "favoritechange",
+  QUEUE_CHANGE: "queuechange",
+  PLAYLIST_CHANGE: "playlistchange",
+  PAGE_CHANGE: "pagechange",
+  THEME_CHANGE: "themechange",
+  LIBRARY_READY: "libraryready",
+  DRAWER_OPEN: "draweropen",
+  DRAWER_CLOSE: "drawerclose",
+  SEARCH_COMPLETE: "searchcomplete",
+
+  // Supporting application events
+  PLAYBACK_STATE: "playbackstate",
+  PROGRESS: "progress",
+  QUEUE_END: "queueend",
+  RECENTLY_PLAYED: "recentlyplayed",
+  PLAY_COUNT_CHANGE: "playcountchange",
+  SEARCH_OPEN: "searchopen",
+  SEARCH_CLOSE: "searchclose",
+  MODAL_OPEN: "modalopen",
+  MODAL_CLOSE: "modalclose",
+  USER_IDLE: "useridle",
+  USER_ACTIVE: "useractive",
+  PWA_READY: "pwaready",
 });
 
 // ////////////////////////////////////////////////////////////////////////
@@ -308,24 +336,6 @@ const DOM = {
 
   /** Get every element matching `selector` as a real array. */
   all: (selector, root = document) => Array.from(root.querySelectorAll(selector)),
-
-  /** Add a listener and return a function that removes it. */
-  on: (target, type, handler, options) => {
-    if (!target) return () => {};
-    target.addEventListener(type, handler, options);
-    return () => target.removeEventListener(type, handler, options);
-  },
-
-  /** Delegate an event to descendants matching `selector`. */
-  delegate: (root, selector, type, handler) => {
-    if (!root) return () => {};
-    const listener = (event) => {
-      const match = event.target.closest(selector);
-      if (match && root.contains(match)) handler(event, match);
-    };
-    root.addEventListener(type, listener);
-    return () => root.removeEventListener(type, listener);
-  },
 
   /** Set text content when the element exists. */
   text: (element, value) => {

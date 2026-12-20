@@ -3,20 +3,18 @@
  * ---------------------------------------------------------------------------
  * Owns the persistent frame around the routed content:
  *
- *   1. AppShell          Responsive frame controller (singleton)
- *   2. Boot              Waits for the UIManager, then wires listeners
- *   3. Delegated actions data-shell-action / data-shell-nav handlers
- *   4. Navigation state  Sidebar and mobile active-link sync
- *   5. Theme             Toggle icon state
- *   6. Top artists rail  Daily artist rotation + follow buttons
- *   7. Rail player       Mini player card, artwork and progress
- *   8. Shuffle play      Random album playback from the library
+ *   1. AppShell          Responsive frame controller (singleton, app scope)
+ *   2. Delegated actions data-shell-action / data-shell-nav / data-nav
+ *   3. Navigation state  Sidebar and mobile active-link sync
+ *   4. Theme             Toggle icon state
+ *   5. Top artists rail  Daily artist rotation + follow buttons
+ *   6. Rail player       Mini player card, artwork and progress
+ *   7. Shuffle play      Random album playback from the library
  *
- * Depends on: map.js (Config, Events, ElementIds, StateClasses, DOM), Utils,
- * Prefs, and the shared `window.uiManager` instance created by boot.js.
+ * Every listener, subscription and animation frame belongs to `shell` scope.
+ * Boot attaches the shell through the sticky `libraryready` application event.
  */
 
-/** Rail transport buttons that are disabled while nothing is playing. */
 const RAIL_CONTROL_IDS = [
   ElementIds.RAIL_TOGGLE,
   ElementIds.RAIL_NEXT,
@@ -24,76 +22,95 @@ const RAIL_CONTROL_IDS = [
   ElementIds.RAIL_SHUFFLE,
 ];
 
-// ////////////////////////////////////////////////////////////////////////
-// AppShell
-// ////////////////////////////////////////////////////////////////////////
 class AppShell {
   constructor() {
     this.ui = null;
-    this.bound = false;
+    this.scope = AppEvents.scope("shell");
+    this.attached = false;
     this.topArtists = [];
-    this._railSongId = null;
+    this.railSongId = null;
+    this.start();
   }
 
   // ---------------------------------------------------------------------
   // Boot
   // ---------------------------------------------------------------------
-
-  /** Poll briefly for the UIManager (created after the library loads). */
-  start(attempts = 0) {
-    if (window.uiManager) {
+  start() {
+    const attach = () => {
+      if (this.attached || !window.uiManager) return;
       this.ui = window.uiManager;
       this.init();
-      return;
-    }
-
-    if (attempts < 120) {
-      setTimeout(() => this.start(attempts + 1), 50);
-    }
+    };
+    if (window.uiManager) attach();
+    else this.scope.on(Events.LIBRARY_READY, attach, { replay: true });
   }
 
-  /** Wire shell listeners and render the initial rail state. */
   init() {
+    if (this.attached) return;
+    this.attached = true;
     this.bindActions();
+    this.bindTransport();
+    this.bindArtistRail();
+
+    this.scope.on(Events.PAGE_CHANGE, (event) => {
+      this.syncActiveNav(event.detail?.page || this.ui.state.currentPage);
+    });
+    this.scope.on(Events.FAVORITE_CHANGE, () => {
+      this.syncFollowStates();
+      this.syncRailFavourite();
+    });
+    this.scope.on(Events.THEME_CHANGE, () => this.syncThemeIcon());
+    this.scope.on(Events.LIBRARY_READY, () => this.renderTopArtists());
+    this.scope.on(Events.SONG_CHANGE, () => this.syncRailPlayer());
+    this.scope.on(Events.PLAYBACK_STATE, (event) => {
+      const reason = event.detail?.reason;
+      if (["play", "pause", "ended", "buffering", "buffered", "error", "shuffle", "repeat", "volume"].includes(reason)) {
+        this.syncRailPlayer();
+      }
+    });
+    this.scope.on(Events.PROGRESS, (event) => {
+      const detail = event.detail || {};
+      const percent = Number.isFinite(detail.percent) ? `${detail.percent}%` : undefined;
+      this.syncRailProgress(percent, detail.currentTime, detail.duration);
+    });
+    this.scope.on(Events.QUEUE_CHANGE, () => this.syncRailPlayer());
+
     this.syncActiveNav(this.ui.state.currentPage || "home");
     this.renderTopArtists();
     this.syncRailPlayer();
-
-    window.addEventListener(Events.PAGE_CHANGED, (event) => {
-      this.syncActiveNav(event.detail?.page || this.ui.state.currentPage);
-    });
-    window.addEventListener(Events.FAVORITES_CHANGED, () => this.syncFollowStates());
-    window.addEventListener(Events.LIBRARY_CHANGED, () => this.renderTopArtists());
-    window.addEventListener(Events.THEME_CHANGED, () => this.syncThemeIcon());
-
     this.syncThemeIcon();
   }
 
   // ---------------------------------------------------------------------
   // Delegated actions
   // ---------------------------------------------------------------------
-
-  /** Attach the single delegated click and keyboard listeners. */
   bindActions() {
-    if (this.bound) return;
-    this.bound = true;
+    this.scope.listen(document, "click", (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
 
-    document.addEventListener("click", (event) => {
-      const shellButton = event.target.closest("[data-shell-action]");
+      const shellButton = target.closest("[data-shell-action]");
       if (shellButton) {
         event.preventDefault();
         this.handleAction(shellButton.dataset.shellAction, event);
         return;
       }
 
-      const headerNav = event.target.closest("[data-shell-nav]");
+      const headerNav = target.closest("[data-shell-nav]");
       if (headerNav) {
         event.preventDefault();
-        this.ui.navigate(headerNav.dataset.shellNav);
+        this.navigate(headerNav.dataset.shellNav);
         return;
       }
 
-      const follow = event.target.closest(".railFollow[data-artist-id]");
+      const navLink = target.closest("nav [data-nav]");
+      if (navLink) {
+        event.preventDefault();
+        this.navigate(navLink.dataset.nav);
+        return;
+      }
+
+      const follow = target.closest(".railFollow[data-artist-id]");
       if (follow) {
         event.preventDefault();
         event.stopPropagation();
@@ -101,73 +118,56 @@ class AppShell {
         return;
       }
 
-      const artistRow = event.target.closest(".railArtist[data-artist-open]");
+      const artistRow = target.closest(".railArtist[data-artist-open]");
       if (artistRow) {
-        if (event.target.closest(".railFollow")) return;
         event.preventDefault();
-        this.ui.navigate("artist", artistRow.dataset.artistOpen);
+        this.ui.navigate("artist", { artistId: artistRow.dataset.artistOpen });
       }
     });
 
-    document.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
-
-      const logo = event.target.closest?.('.logo[data-shell-action="go-home"]');
-      if (logo) {
-        event.preventDefault();
-        this.ui.navigate("home");
-      }
-    });
-
-    this.on(ElementIds.RAIL_TOGGLE, () => this.ui.audioPlayer.togglePlay());
-    this.on(ElementIds.RAIL_NEXT, () => this.ui.audioPlayer.skipForward());
-    this.on(ElementIds.RAIL_PREV, () => this.ui.audioPlayer.skipBack());
-    this.on(ElementIds.RAIL_SHUFFLE, () => this.ui.audioPlayer.toggleShuffle());
-    this.on(ElementIds.RAIL_FAVOURITE, () => {
-      const song = this.ui.state.currentSong;
-      if (song) {
-        this.ui.toggleFavAndReRender?.(song.id) ?? this.ui.favorites.toggleSong(song);
-      }
-      this.syncRailPlayer(true);
-    });
-  }
-
-  /** Bind a click handler to an element by id, if it exists. */
-  on(id, fn) {
-    const element = DOM.id(id);
-    if (!element) return;
-
-    element.addEventListener("click", (event) => {
+    this.scope.listen(document, "keydown", (event) => {
+      if (event.key !== " " || event.repeat) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const control = target?.closest("[data-shell-action], [data-shell-nav]");
+      if (!control || /^(BUTTON|INPUT|TEXTAREA|SELECT)$/.test(control.tagName)) return;
       event.preventDefault();
-      fn(event);
+      if (control.dataset.shellNav) this.navigate(control.dataset.shellNav);
+      else this.handleAction(control.dataset.shellAction, event);
     });
   }
 
-  /** Dispatch one `data-shell-action` value. */
+  navigate(page) {
+    if (!page) return;
+    if (page === "playlists") {
+      this.ui.state.selectedPlaylistId = null;
+      this.ui.state.selectedPlaylistName = null;
+    }
+    this.ui.navigate(page);
+  }
+
   handleAction(action, event) {
     const ui = this.ui;
-
     switch (action) {
       case "go-home":
         ui.navigate("home");
         break;
       case "new-playlist":
-        ui.createPlaylist?.() ?? window.createNewPlaylist?.();
+        ui.createPlaylist();
         break;
       case "toggle-theme":
         Prefs.applyTheme(Prefs.nextToggle());
-        this.syncThemeIcon();
         break;
       case "open-settings":
-        ui.showSettingsModal?.();
+        ui.showSettingsModal();
         break;
       case "open-search":
-        ui.openSearch?.();
+        ui.openSearch("shell");
         break;
       case "open-drawer":
-        if (ui.state.currentSong) ui.openPlayerDrawer?.();
+        if (ui.state.currentSong) ui.openPlayerDrawer();
         break;
       case "shuffle-play":
+        event?.preventDefault();
         this.shufflePlay();
         break;
       default:
@@ -175,11 +175,28 @@ class AppShell {
     }
   }
 
-  // ---------------------------------------------------------------------
-  // Navigation state
-  // ---------------------------------------------------------------------
+  bindTransport() {
+    const bind = (id, handler) => {
+      const element = DOM.id(id);
+      if (!element) return;
+      this.scope.listen(element, "click", (event) => {
+        event.preventDefault();
+        handler(event);
+      });
+    };
+    bind(ElementIds.RAIL_TOGGLE, () => this.ui.audioPlayer.togglePlay());
+    bind(ElementIds.RAIL_NEXT, () => this.ui.audioPlayer.skipForward());
+    bind(ElementIds.RAIL_PREV, () => this.ui.audioPlayer.skipBack());
+    bind(ElementIds.RAIL_SHUFFLE, () => this.ui.audioPlayer.toggleShuffle());
+    bind(ElementIds.RAIL_FAVOURITE, () => {
+      const song = this.ui.state.currentSong;
+      if (song) window.favoritesPlaylists?.toggleSong(song);
+    });
+  }
 
-  /** Highlight the nav link that matches the current page. */
+  // ---------------------------------------------------------------------
+  // Navigation and theme
+  // ---------------------------------------------------------------------
   syncActiveNav(page) {
     const routeToNav = {
       home: "home",
@@ -187,76 +204,65 @@ class AppShell {
       library: "library",
       favorites: "favorites",
       playlists: "playlists",
-      playlist: "playlists",
       createPlaylist: "playlists",
       editPlaylist: "playlists",
     };
-
     const active = routeToNav[page] || "home";
     DOM.all("nav [data-nav]").forEach((button) => {
       button.classList.toggle(StateClasses.ACTIVE, button.dataset.nav === active);
     });
   }
 
-  // ---------------------------------------------------------------------
-  // Theme
-  // ---------------------------------------------------------------------
-
-  /** Reflect the current theme on every shell theme toggle. */
   syncThemeIcon() {
     const theme = document.documentElement.getAttribute("data-theme");
     const dark = theme !== "light" && theme !== "bloom";
-
     DOM.all('[data-shell-action="toggle-theme"]').forEach((button) => {
       button.classList.toggle("is-light", !dark);
-      button.setAttribute(
-        "aria-label",
-        dark ? "Switch to light theme" : "Switch to dark theme"
-      );
+      button.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
     });
   }
 
   // ---------------------------------------------------------------------
   // Top artists rail
   // ---------------------------------------------------------------------
+  bindArtistRail() {
+    const host = DOM.id(ElementIds.RAIL_TOP_ARTISTS);
+    if (!host) return;
+    this.scope.listen(host, "error", (event) => {
+      const img = event.target;
+      if (img instanceof HTMLImageElement) img.style.visibility = "hidden";
+    }, { capture: true });
+  }
 
-  /** Pick four artists, rotating the starting point once per day. */
   pickTopArtists() {
     const index = window.MusicStore?.index || [];
     if (!index.length) return [];
-
     const day = Math.floor(Date.now() / 86400000);
     const offset = day % index.length;
     const rotated = [...index.slice(offset), ...index.slice(0, offset)];
-
     return rotated.slice(0, 4);
   }
 
-  /** Render the top-artists rail. */
   renderTopArtists() {
     const host = DOM.id(ElementIds.RAIL_TOP_ARTISTS);
     if (!host) return;
-
     this.topArtists = this.pickTopArtists();
-
     if (!this.topArtists.length) {
       host.innerHTML = `<p class="railArtistsEmpty">Artists will appear here once your library loads.</p>`;
       return;
     }
-
-    host.innerHTML = this.topArtists.map((entry) => this._artistRow(entry)).join("");
+    host.innerHTML = this.topArtists.map((entry) => this.artistRow(entry)).join("");
   }
 
-  _artistRow(entry) {
+  artistRow(entry) {
     const id = String(entry.id ?? "");
     const name = Utils.esc(entry.artist || entry.name || "Unknown");
     const genre = Utils.esc(entry.genre || "Artist");
-    const img = window.MusicStore?.portraitUrl?.(entry.portrait) || entry.imageUrl || "";
-    const following = this.ui.favorites?.isArtist?.(id);
-
+    const img = window.MusicStore?.portraitUrl?.(entry.portrait) || entry.imageUrl || Config.DEFAULT_COVER;
+    const following = this.ui?.favorites?.isArtist?.(id);
     return `
       <div class="railArtist" data-artist-open="${Utils.esc(id)}" role="button" tabindex="0" aria-label="Open ${name}">
-        <img class="railArtistArt" src="${Utils.esc(img)}" alt="${name}" loading="lazy" onerror="this.style.visibility='hidden'">
+        <img class="railArtistArt" src="${Utils.esc(img)}" alt="${name}" loading="lazy" decoding="async">
         <span class="railArtistMeta">
           <span class="railArtistName">${name}</span>
           <span class="railArtistGenre">${genre}</span>
@@ -264,50 +270,49 @@ class AppShell {
         <button type="button" class="railFollow${following ? " is-following" : ""}" data-artist-id="${Utils.esc(id)}">
           ${following ? "Following" : "Follow"}
         </button>
-      </div>
-    `;
+      </div>`;
   }
 
-  /** Refresh Follow/Following labels after a favourites change. */
   syncFollowStates() {
     DOM.all(".railFollow[data-artist-id]").forEach((button) => {
-      const following = !!this.ui.favorites?.isArtist?.(button.dataset.artistId);
+      const following = !!this.ui?.favorites?.isArtist?.(button.dataset.artistId);
       button.classList.toggle("is-following", following);
       button.textContent = following ? "Following" : "Follow";
     });
   }
 
   toggleFollow(artistId) {
-    if (!artistId || !this.ui.favorites?.toggleArtist) return;
-
-    Promise.resolve(this.ui.favorites.toggleArtist(artistId)).then(() => {
-      this.syncFollowStates();
-    });
+    if (!artistId) return;
+    window.favoritesPlaylists?.toggleArtist(artistId);
   }
 
   // ---------------------------------------------------------------------
   // Rail player
   // ---------------------------------------------------------------------
+  syncRailFavourite() {
+    const favButton = DOM.id(ElementIds.RAIL_FAVOURITE);
+    const song = this.ui?.state?.currentSong;
+    if (!favButton) return;
+    const isFavorite = song ? !!this.ui.favorites?.isSong?.(song.id) : false;
+    favButton.classList.toggle(StateClasses.IS_FAVORITE, isFavorite);
+    favButton.toggleAttribute("disabled", !song);
+  }
 
-  /** Reflect the current song and playback state in the rail player card. */
-  syncRailPlayer(force = false) {
+  syncRailPlayer() {
     const state = this.ui?.state;
     if (!state) return;
-
     const song = state.currentSong;
     const art = DOM.id(ElementIds.RAIL_PLAYER_ART);
     const title = DOM.id(ElementIds.RAIL_PLAYER_TITLE);
     const artist = DOM.id(ElementIds.RAIL_PLAYER_ARTIST);
     const toggleIcon = DOM.id(ElementIds.RAIL_TOGGLE_ICON);
-    const favButton = DOM.id(ElementIds.RAIL_FAVOURITE);
     const shuffleButton = DOM.id(ElementIds.RAIL_SHUFFLE);
     const card = DOM.id(ElementIds.RAIL_PLAYER_CARD);
     if (!card) return;
 
-    const songChanged = song && String(song.id) !== String(this._railSongId);
-    this._railSongId = song ? song.id : null;
-
-    this._syncRailArtwork(art, song, songChanged);
+    const songChanged = song && String(song.id) !== String(this.railSongId);
+    this.railSongId = song ? song.id : null;
+    this.syncRailArtwork(art, song, songChanged);
 
     if (title) title.textContent = song ? song.title : "Nothing playing";
     if (artist) {
@@ -315,108 +320,76 @@ class AppShell {
         ? state.getArtistById?.(song.artistId)?.artist || song.artist || "Unknown artist"
         : "Pick something you love";
     }
-
     if (toggleIcon) {
       toggleIcon.innerHTML = state.isPlaying
-        ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>'
+        ? '<path d="M6 4h4v16H6zM14 4h4v16H6z"/>'
         : '<path d="M8 5v14l11-7z"/>';
     }
-
-    if (favButton) {
-      const isFavorite = song ? !!this.ui.favorites?.isSong?.(song.id) : false;
-      favButton.classList.toggle(StateClasses.IS_FAVORITE, isFavorite);
-      favButton.toggleAttribute("disabled", !song);
-    }
-
-    if (shuffleButton) {
-      shuffleButton.classList.toggle("is-on", !!state.isShuffled);
-    }
+    this.syncRailFavourite();
+    if (shuffleButton) shuffleButton.classList.toggle("is-on", !!state.isShuffled);
 
     RAIL_CONTROL_IDS.forEach((id) => {
       const element = DOM.id(id);
       if (element) element.toggleAttribute("disabled", !song);
     });
-
     this.syncRailProgress();
   }
 
-  _syncRailArtwork(art, song, songChanged) {
+  syncRailArtwork(art, song, songChanged) {
     if (!art) return;
-
     const src = song ? song.coverUrl || Config.DEFAULT_COVER : Config.DEFAULT_COVER;
     if (art.getAttribute("src") === src) return;
-
     if (songChanged && song) art.classList.remove("rail-art-in");
     art.src = src;
-
     if (songChanged && song) {
-      requestAnimationFrame(() => art.classList.add("rail-art-in"));
+      this.scope.frame(() => art.classList.add("rail-art-in"));
     }
   }
 
-  /** Update the rail progress bar and time labels. */
   syncRailProgress(percentage, current, total) {
     const state = this.ui?.state;
     if (!state) return;
-
-    const width =
-      percentage ?? `${state.duration ? (state.currentTime / state.duration) * 100 : 0}%`;
-
+    const width = percentage ?? `${state.duration ? (state.currentTime / state.duration) * 100 : 0}%`;
     const fill = DOM.id(ElementIds.RAIL_PLAYER_PROGRESS);
     if (fill) fill.style.width = width;
-
     const currentLabel = DOM.id(ElementIds.RAIL_TIME_CURRENT);
-    if (currentLabel) {
-      currentLabel.textContent = current ?? state.formatTime(state.currentTime);
-    }
-
+    if (currentLabel) currentLabel.textContent = state.formatTime(current ?? state.currentTime);
     const durationLabel = DOM.id(ElementIds.RAIL_TIME_DURATION);
-    if (durationLabel) {
-      durationLabel.textContent = total ?? state.formatTime(state.duration);
-    }
+    if (durationLabel) durationLabel.textContent = state.formatTime(total ?? state.duration);
   }
 
   // ---------------------------------------------------------------------
   // Shuffle play
   // ---------------------------------------------------------------------
-
-  /** Load a random album and start playing it shuffled. */
   async shufflePlay() {
     const index = window.MusicStore?.index || [];
     if (!index.length) return;
-
-    const button = document.querySelector('[data-shell-action="shuffle-play"]');
-    button?.classList.add(StateClasses.IS_BUSY);
-
+    const buttons = DOM.all('[data-shell-action="shuffle-play"]');
+    buttons.forEach((button) => button.classList.add(StateClasses.IS_BUSY));
     try {
       const pick = index[Math.floor(Math.random() * index.length)];
       const artist = await window.MusicStore.loadArtist(pick.id).catch(() => null);
       const albumStub = artist?.albums?.length
         ? artist.albums[Math.floor(Math.random() * artist.albums.length)]
         : null;
-      if (!albumStub) return;
-
+      if (!albumStub) {
+        this.ui?.state?.showToast("No albums available for shuffle play", "warning");
+        return;
+      }
       const album = await window.MusicStore.loadAlbum(artist.id, albumStub.id).catch(() => null);
       const songs = (album?.songs || [])
         .map((song) => window.MusicStore.songCache.get(String(song.id)) || song)
         .filter(Boolean);
-      if (!songs.length) return;
-
+      if (!songs.length) {
+        this.ui?.state?.showToast("This album has no playable songs", "warning");
+        return;
+      }
       const shuffled = Utils.shuffle(songs);
       this.ui.audioPlayer.playSong(shuffled[0], shuffled, true, "shuffle-play");
     } finally {
-      button?.classList.remove(StateClasses.IS_BUSY);
+      buttons.forEach((button) => button.classList.remove(StateClasses.IS_BUSY));
     }
   }
 }
 
-// ////////////////////////////////////////////////////////////////////////
-// Singleton
-// ////////////////////////////////////////////////////////////////////////
 window.appShell = new AppShell();
-
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", () => window.appShell.start());
-} else {
-  window.appShell.start();
-}
